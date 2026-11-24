@@ -318,7 +318,6 @@ func TestPhoneAlbumCommentsSheet(t *testing.T) {
 		tt.SetSize(844, 390)
 		inset.SetInsets(0, 47, 222, 47)
 		tt.Frame()
-		dismissPhoneStandby(t, tt)
 		for _, label := range []string{"专辑评论正文", "发送"} {
 			if box, ok := tt.Find(label); !ok || box.Y+box.H > 168 {
 				t.Fatalf("%s is covered by the landscape keyboard inset: %+v", label, box)

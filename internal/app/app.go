@@ -95,7 +95,6 @@ type app struct {
 	phoneIslandOpen       bool
 	phoneIslandScrub      scrubState
 	phoneIslandBars       barState
-	phoneStandbyDismissed bool           // tapped away; stays down until the phone leaves landscape
 	phoneMineTab          int    // the 我的 page's playlist tabs: 0 创建, 1 收藏
 	phoneUserTab          int    // a user page's tabs: 0 歌单, then podcasts and artists
 	phoneDesc             string // a detail page's description, open in a sheet while set

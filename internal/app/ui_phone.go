@@ -130,7 +130,6 @@ func (a *app) phoneView(c *ui.Context) {
 	a.loginDialog(c)
 	a.playlistNameDialog(c)
 	a.deletePlaylistDialog(c)
-	a.phoneStandby(c, tr)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""

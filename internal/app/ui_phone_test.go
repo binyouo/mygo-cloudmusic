@@ -542,7 +542,6 @@ func TestPhoneCoverJump(t *testing.T) {
 		t.Fatalf("tapping the current cover restarted at %v", a.pl.Position())
 	}
 	tt.SetSize(844, 390)
-	dismissPhoneStandby(t, tt)
 	tapPhone(t, tt, "选歌：待播 39")
 	if tr := a.pl.Current(); tr == nil || tr.ID != 39 {
 		t.Fatalf("after rotation, cover selection chose %v", tr)
@@ -1169,7 +1168,6 @@ func TestPhoneRotationKeepsLyricsAndQueueUsable(t *testing.T) {
 		tester.SetInsets(0, 47, 21, 47)
 	}
 	tt.Frame()
-	dismissPhoneStandby(t, tt)
 	if a.pl.Position() != 5*time.Second || !a.phoneDetails {
 		t.Fatal("rotation changed the song position or closed the lyrics")
 	}
@@ -1199,7 +1197,6 @@ func TestPhoneLandscapePlayerPanes(t *testing.T) {
 	tt.Frame()
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
-	dismissPhoneStandby(t, tt)
 	if _, ok := tt.Find("随机播放"); !ok {
 		t.Fatal("the landscape player is missing the transport")
 	}
@@ -1301,7 +1298,6 @@ func TestPhoneRotationKeepsActiveLyricVisible(t *testing.T) {
 		tt.SetSize(874, 402)
 	}
 	tt.Frame()
-	dismissPhoneStandby(t, tt)
 	line, found := tt.Find(text)
 	if !found || line.H == 0 || viewport.H == 0 || line.Y < viewport.Y || line.Y+line.H > viewport.Y+viewport.H {
 		t.Fatalf("the active lyric is clipped after rotation: line %+v, viewport %+v", line, viewport)
@@ -2242,7 +2238,6 @@ func TestPhoneUXFrames(t *testing.T) {
 	tt.Frame()
 	tt.Advance(800 * time.Millisecond)
 	tt.Frame()
-	dismissPhoneStandby(t, tt)
 	save(tt, "ux-lyrics-landscape")
 
 	// A sheet on its way up.
