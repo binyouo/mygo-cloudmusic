@@ -65,13 +65,13 @@ func (a *app) phoneStandbyView(c *ui.Context, tr *netease.Track) {
 		top, right, bottom, left := phoneSafeArea(c)
 		winW, winH := c.Size()
 		content := ui.Box(c).Absolute().Top(top).Left(left).Right(right).Bottom(bottom).Center().PassThrough()
-		pose := ui.Pose{Fade: 1, Scale: 0.95}
-		motion := ui.Animation{Duration: 380 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)}
+		enter := &ui.Motion{Scale: 0.95}
+		dur := 380 * time.Millisecond
 		if c.Preferences().ReduceMotion {
-			pose.Scale = 1
-			motion.Duration = 160 * time.Millisecond
+			enter = nil
+			dur = 160 * time.Millisecond
 		}
-		content.AnimatePose(pose, motion)
+		content.Transition(ui.ElementTransition{Duration: dur, Ease: ui.CubicBezier(0.22, 1, 0.36, 1), Enter: enter})
 		content.Children(func() { a.phoneStandbyCard(c, tr, art, accent, winW-left-right, winH-top-bottom) })
 		a.phoneStandbyClock(c, top, right)
 	})
