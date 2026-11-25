@@ -71,6 +71,10 @@ func (a *app) inboxPage(c *ui.Context) {
 		scroll = &a.inboxScroll
 	}
 	a.underTop = scroll.Y > 0
+	// Rows out of view are not built, their end mark with them:
+	// content is under the player unless the end mark shows and
+	// says otherwise.
+	a.underBottom = true
 	switch {
 	case a.msgPage.err != "" && !a.msgPage.loaded:
 		a.centered(c, a.msgPage.err, func() { a.loadConversations(false) })
@@ -141,6 +145,10 @@ func (a *app) noticesPage(c *ui.Context, section messageSection) {
 	pad := a.pagePadding()
 	scroll := a.noticeScroll(st)
 	a.underTop = scroll.Y > 0
+	// Rows out of view are not built, their end mark with them:
+	// content is under the player unless the end mark shows and
+	// says otherwise.
+	a.underBottom = true
 	emptyIcon, emptyText := iconComment, "还没有评论消息"
 	switch section {
 	case messageMentions:

@@ -326,6 +326,10 @@ func (a *app) relationsPage(c *ui.Context) {
 		scroll = &st.scroll
 	}
 	a.underTop = scroll.Y > 0
+	// Rows out of view are not built, their end mark with them:
+	// content is under the player unless the end mark shows and
+	// says otherwise.
+	a.underBottom = true
 	title := key.kind.title()
 	heading := func() {
 		a.heading(c, relationHeading(key.kind), relationOwnerName(a, key.uid))
