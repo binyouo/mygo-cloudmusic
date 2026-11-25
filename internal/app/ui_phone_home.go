@@ -52,8 +52,10 @@ func (a *app) phoneHome(c *ui.Context) {
 	})
 }
 
-// phoneHomeBar pairs the account and search surfaces on the same baseline.
-func (a *app) phoneHomeBar(c *ui.Context) {
+// phoneAccountButton is the avatar that opens the account drawer, a red
+// dot on it when private mail waits. It leads the home bar, and stands in
+// for the back button of the other tabs' roots.
+func (a *app) phoneAccountButton(c *ui.Context) {
 	p := a.pal
 	const surfaceHeight = 38
 	account := ui.ButtonBase(c.Key("account")).Size(44, 44).Radius(22).Center().Label("账户")
@@ -66,14 +68,25 @@ func (a *app) phoneHomeBar(c *ui.Context) {
 				ui.Icon(c, iconUser).Size(18, 18).TextColor(p.muted)
 			}
 		})
+		if a.msgBadge() > 0 {
+			ui.Box(c.Key("mail-dot")).Size(11, 11).Radius(6).Absolute().Top(1).Right(1).
+				Background(ui.RGB(250, 80, 78)).Border(2, p.bg)
+		}
 	})
 	account.OnClick(func() {
 		if a.profile == nil {
 			a.openLogin()
 		} else {
-			a.open(route{page: pageUser, id: a.profile.UserID})
+			a.phoneDrawer = true
 		}
 	})
+}
+
+// phoneHomeBar pairs the account and search surfaces on the same baseline.
+func (a *app) phoneHomeBar(c *ui.Context) {
+	p := a.pal
+	const surfaceHeight = 38
+	a.phoneAccountButton(c)
 	capsule := ui.ButtonBase(c.Key("search")).Grow(1).MinWidth(0).Height(44).Radius(22).
 		AlignItems(ui.Center).Label("搜索歌曲、歌手、播客")
 	phonePressScale(c, capsule, 0.985)
