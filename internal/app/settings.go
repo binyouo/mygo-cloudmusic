@@ -86,6 +86,12 @@ type settings struct {
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string        `json:"searchHistory,omitempty"`
 	Shortcuts     *shortcutConfig `json:"shortcuts,omitempty"`
+	// MsgRead is when each private-message thread was last read, by the
+	// other account's ID: unread counts older than it stay quiet.
+	MsgRead map[int64]int64 `json:"msgRead,omitempty"`
+	// NoticeRead is when each message-center notification category was
+	// last read, by its stable key.
+	NoticeRead map[string]int64 `json:"noticeRead,omitempty"`
 	// LocalTagsVersion records the one-time reread of legacy MP3 tags.
 	LocalTagsVersion int `json:"localTagsVersion,omitempty"`
 

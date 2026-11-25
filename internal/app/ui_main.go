@@ -137,6 +137,8 @@ func (a *app) open(r route) {
 	if r == a.route {
 		if r.page == pagePlaylist && r.id == a.likedPlaylist() {
 			a.refreshLikedSongs()
+		} else if r.page == pageMessages && r.id == 0 {
+			a.refreshMessages()
 		}
 		return
 	}
@@ -204,6 +206,14 @@ func (a *app) load(r route) {
 		a.loadPodcast(r.id)
 	case pagePodcasts:
 		a.loadPodcastTab()
+	case pageMessages:
+		if r.id != 0 {
+			a.openThread(r.id)
+		} else if r.section == messagePrivate {
+			a.loadConversations(false)
+		} else {
+			a.loadNotifications(r.section, false)
+		}
 	}
 }
 
@@ -266,6 +276,7 @@ func (a *app) sidebar(c *ui.Context) {
 			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts})
 			a.navItem(c, iconNote, "本地音乐", route{page: pageLocal})
 			a.navItem(c, iconPodcast, "播客", route{page: pagePodcasts})
+			a.navItem(c, iconMail, "私信", route{page: pageMessages}, a.msgBadge())
 			if a.searched.query != "" {
 				a.navItem(c, iconSearch, "搜索结果", a.searched)
 			}
@@ -281,7 +292,7 @@ func (a *app) sidebar(c *ui.Context) {
 	})
 }
 
-func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
+func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, badge ...int) {
 	p := a.pal
 	selected := a.route.page == r.page && !a.nowPlaying
 	b := ui.ButtonBase(c.Key(label)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
@@ -299,7 +310,10 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(17, 17).TextColor(color)
-		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text)
+		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text).Grow(1).MinWidth(0)
+		if len(badge) > 0 && badge[0] > 0 {
+			unreadPill(c, badge[0])
+		}
 	})
 	if b.Clicked() {
 		a.open(r)
@@ -480,6 +494,8 @@ func (a *app) content(c *ui.Context) {
 		a.podcastsPage(c)
 	case pageFeed:
 		a.phoneFeed(c)
+	case pageMessages:
+		a.messagesPage(c)
 	case pageLocal:
 		a.localPage(c)
 	case pageLibrary:

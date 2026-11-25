@@ -32,12 +32,15 @@ const (
 	pageLibrary
 	pageSettings
 	pageFeed
+	pageMessages
 )
 
 type route struct {
 	page pageKind
 	// id is the playlist, artist, album, user or podcast the page shows.
 	id int64
+	// section is a page's subsection: zero is each page's own default.
+	section messageSection
 	// query and kind are what a search page searched for.
 	query string
 	kind  netease.SearchType
@@ -113,6 +116,10 @@ type app struct {
 	phoneSearchPopupQuery string     // the query the popup last opened for; new text reopens it
 	phonePlaylistSearch   bool
 	phonePlaylistEditing  bool
+	// phoneDrawer is the avatar's side panel, sliding in from the left as
+	// NetEase's menu does.
+	phoneDrawer bool
+	drawerDrag  phoneSheetDrag
 
 	route   route
 	history []route
@@ -192,6 +199,16 @@ type app struct {
 	feedEvents []netease.Event
 	feedPage   paged
 	feedBefore int64
+
+	// 私信: the inbox's conversations, each open thread's slice of it,
+	// the badge's poll and the composer's field. The other message-center
+	// categories live in notices by their section.
+	msgConvs   []netease.Conversation
+	msgThreads map[int64]*msgThread
+	msgPage    paged
+	msgTimer   *time.Timer
+	msgBox     ui.Handle
+	notices    map[messageSection]*noticeState
 
 	nowPlaying            bool
 	npOpen                bool    // Now Playing as it last showed: open or not
@@ -449,6 +466,7 @@ func Run() error {
 		a.loadLocalLibrary()
 		a.boot()
 		a.watchLikedSongs()
+		a.watchMessages()
 		if a.phone {
 			// Start compiling before the first visit to the landscape player.
 			go fogShader()
@@ -492,6 +510,7 @@ func Run() error {
 			a.restoreAccount()
 			a.freshenHome()
 			a.refreshLikedSongs()
+			a.refreshMessages()
 		})
 		a.applyTray()
 		a.syncMenuBar()
@@ -529,6 +548,9 @@ func Run() error {
 		e.PreventDefault()
 		if a.likeSync.timer != nil {
 			a.likeSync.timer.Stop()
+		}
+		if a.msgTimer != nil {
+			a.msgTimer.Stop()
 		}
 		a.stopWallpaper()
 		a.unregisterPlaybackShortcuts()

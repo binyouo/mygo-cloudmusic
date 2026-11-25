@@ -1,0 +1,582 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/netease"
+)
+
+// messagesPage is 私信: the inbox's conversations, or one of them open,
+// as route.id names the other account (0 is the inbox).
+func (a *app) messagesPage(c *ui.Context) {
+	if a.profile == nil {
+		a.centered(c, "登录后查看私信", a.openLogin)
+		return
+	}
+	if a.route.id == 0 {
+		a.inboxPage(c)
+	} else {
+		a.threadPage(c, a.route.id)
+	}
+}
+
+// inboxPage is the list of conversations, newest first as NetEase sends
+// them: each row the peer's avatar, name, what the last message said and
+// an unread pill.
+func (a *app) inboxPage(c *ui.Context) {
+	p := a.pal
+	top, bottom := a.insets(c)
+	pad := a.pagePadding()
+	scroll := a.ps()
+	a.underTop = scroll.Y > 0
+	switch {
+	case a.msgPage.err != "" && !a.msgPage.loaded:
+		a.centered(c, a.msgPage.err, func() { a.loadConversations(false) })
+	case !a.msgPage.loaded:
+		a.loadConversations(false)
+		s := a.pageShimmer(c)
+		ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.heading(c, "私信", "")
+			for range 7 {
+				ui.Row(c).Height(64).Gap(12).AlignItems(ui.Center).Children(func() {
+					s.bone(c, 22).Size(44, 44)
+					ui.Column(c).Grow(1).Gap(7).Children(func() {
+						s.text(c, 14, 1.3).Width(110)
+						s.text(c, 12.5, 1.3).Width(190)
+					})
+				})
+			}
+		})
+	case len(a.msgConvs) == 0:
+		ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.heading(c, "私信", "")
+			ui.Column(c).AlignItems(ui.Center).Padding(80, 0).Gap(8).Children(func() {
+				ui.Icon(c, iconMail).Size(34, 34).TextColor(p.faint)
+				ui.Text(c, "还没有私信").FontSize(14).TextColor(p.muted)
+				ui.Text(c, "关注喜欢的歌手，新歌上线会第一时间私信你").FontSize(12).TextColor(p.faint)
+			})
+		})
+	default:
+		convs := a.msgConvs
+		ui.List(c.Key("inbox"), a.ls(), len(convs)+2, func(i int) {
+			switch i {
+			case 0:
+				ui.Column(c).Children(func() {
+					a.startMark(c)
+					a.heading(c, "私信", "")
+				})
+			case len(convs) + 1:
+				ui.Column(c).Children(func() {
+					defer a.endMark(c)
+					a.pageFoot(c, &a.msgPage, func() { a.loadConversations(true) })
+				})
+			default:
+				a.conversationRow(c, &convs[i-1])
+			}
+		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+	}
+}
+
+// conversationRow is one inbox row, as NetEase's own app draws it.
+func (a *app) conversationRow(c *ui.Context, cv *netease.Conversation) {
+	p := a.pal
+	b := ui.ButtonBase(c.Key(cv.Peer.UserID)).Height(64).Padding(0, 8).Gap(12).Radius(10).AlignItems(ui.Center).FocusRing(false).
+		Label(cv.Peer.Nickname)
+	if a.phone {
+		phonePressScale(c, b, 0.98)
+	} else if b.Hovered() {
+		b.Background(p.hover)
+	}
+	if a.phone && b.Pressed() {
+		b.Background(p.press)
+	}
+	uid := cv.Peer.UserID
+	b.Children(func() {
+		a.avatar(c, cv.Peer.AvatarURL, 44, p.hover)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, cv.Peer.Nickname).FontSize(14).FontWeight(600).SingleLine()
+			ui.Text(c, msgPreview(&cv.Last, cv.LastFromMe)).FontSize(12.5).TextColor(p.muted).SingleLine()
+		})
+		ui.Column(c).AlignItems(ui.End).Justify(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, msgTime(cv.LastTime, c.Now())).FontSize(11).TextColor(p.faint).SingleLine()
+			if n := a.conversationUnread(cv); n > 0 {
+				unreadPill(c, n)
+			} else {
+				ui.Box(c).Height(16)
+			}
+		})
+	})
+	if b.Clicked() {
+		a.open(route{page: pageMessages, id: uid})
+	}
+}
+
+// unreadPill is the red count of messages not yet read, on a
+// conversation or a navigation item.
+func unreadPill(c *ui.Context, n int) {
+	label := fmt.Sprint(n)
+	if n > 99 {
+		label = "99+"
+	}
+	ui.Box(c).MinWidth(17).Height(16).PaddingX(5).Radius(8).Center().Background(ui.RGB(250, 80, 78)).Children(func() {
+		ui.Text(c, label).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+	})
+}
+
+// threadPage is one conversation open: the peer's messages to the left,
+// the listener's to the right, a composer at the foot.
+func (a *app) threadPage(c *ui.Context, uid int64) {
+	t := a.thread(uid)
+	p := a.pal
+	top, _ := a.insets(c)
+	pad := a.pagePadding()
+	if a.phone {
+		// A chat keeps its bar — and so the peer's name — always on.
+		a.underTop = true
+	}
+	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+		if !a.phone {
+			head := ui.ButtonBase(c.Key("peer")).Padding(top+10, pad, 10, pad).Gap(12).AlignItems(ui.Center).FocusRing(false).
+				Label(t.peer.Nickname)
+			if head.Hovered() {
+				head.Background(p.hover)
+			}
+			head.Children(func() {
+				a.avatar(c, t.peer.AvatarURL, 30, p.hover)
+				ui.Text(c, t.peer.Nickname).FontSize(15).FontWeight(600).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, "主页").FontSize(12).TextColor(p.muted)
+			})
+			if head.Clicked() {
+				a.open(route{page: pageUser, id: uid})
+			}
+			ui.Box(c).Height(0.5).Background(p.hairline)
+		}
+		msgs := t.msgs
+		ui.List(c.Key("chat"), &t.list, len(msgs)+1, func(i int) {
+			if i == 0 {
+				a.threadTop(c, t)
+				return
+			}
+			a.messageRow(c, t, i-1)
+		}).Grow(1).MinHeight(0).Justify(ui.End).
+			Padding(top+8, pad, 4, pad)
+		if t.page.loaded {
+			if first, _ := t.list.Visible(); first == 0 && t.page.more && !t.page.loading {
+				a.loadThread(uid, true)
+			}
+		}
+		a.msgComposer(c, t)
+	})
+	if !t.page.loaded && !t.page.loading {
+		a.loadThread(uid, false)
+	}
+}
+
+// threadTop is the row over a thread's oldest messages: the load of the
+// ones before, or their error, or nothing at the start.
+func (a *app) threadTop(c *ui.Context, t *msgThread) {
+	p := a.pal
+	switch {
+	case t.page.loading:
+		ui.Text(c, "正在加载…").FontSize(12).TextColor(p.muted).AlignSelf(ui.Center).Padding(10, 0)
+	case t.page.err != "":
+		ui.Row(c).Justify(ui.Center).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, t.page.err).FontSize(12).TextColor(p.muted)
+			if a.settingButton(c, "retry", "重试", false).Clicked() {
+				a.loadThread(t.uid, t.page.loaded)
+			}
+		})
+	default:
+		ui.Box(c).Height(6)
+	}
+}
+
+// messageRow is one bubble: a time divider where minutes passed, the
+// peer's avatar on their side, and the content.
+func (a *app) messageRow(c *ui.Context, t *msgThread, i int) {
+	p := a.pal
+	m := &t.msgs[i]
+	cell := ui.Column(c).Padding(0, 0, 4, 0)
+	// A row takes the cell's measured width where the cell stretches it —
+	// and where it does not, a sane share of the window: CJK text's
+	// min-content is a character, and a row left at it stacks a message
+	// vertically.
+	winW, _ := c.Size()
+	rowW := max(cell.LayoutBounds().W, min(winW-2*a.pagePadding(), 480))
+	cell.Children(func() {
+		if i == 0 || m.Time-t.msgs[i-1].Time > 5*60*1000 {
+			ui.Text(c, chatTime(m.Time, c.Now())).FontSize(11).TextColor(p.faint).AlignSelf(ui.Center).Padding(8, 0, 10, 0)
+		}
+		row := ui.Row(c).AlignItems(ui.End).Gap(8).Padding(2, 0).MinWidth(rowW - 2)
+		if m.FromMe {
+			row.Justify(ui.End)
+		}
+		row.Children(func() {
+			if !m.FromMe {
+				av := ui.ButtonBase(c.Key("from")).Size(26, 26).Radius(13).Clip().FocusRing(false).
+					Label(m.From.Nickname)
+				av.Children(func() {
+					a.avatar(c, m.From.AvatarURL, 26, p.hover)
+				})
+				if av.Clicked() {
+					a.open(route{page: pageUser, id: m.From.UserID})
+				}
+			}
+			a.msgBubble(c, m, rowW)
+		})
+	})
+}
+
+// msgBubble is the rounded body of a message: its words, and where the
+// message is a song, album or playlist, the card of it that opens it.
+func (a *app) msgBubble(c *ui.Context, m *netease.ChatMessage, rowW float32) {
+	p := a.pal
+	ct := &m.Content
+	bg, fg := p.hover, p.text
+	radii := [4]float32{16, 16, 16, 4}
+	if m.FromMe {
+		bg, fg = p.accent, p.onAccent
+		radii = [4]float32{16, 16, 4, 16}
+	}
+	// Most of a row, less its avatar and the gap beside it. The width is
+	// given to the bubble: intrinsic measuring of CJK text can come back
+	// a character wide on some hosts, which left a column of one letter
+	// a line.
+	limit := min(0.68*max(0, rowW-34), 440)
+	if limit <= 0 {
+		limit = 240
+	}
+	bw := limit
+	if !ct.HasCard() && ct.Text != "" {
+		if tw, _ := c.MeasureText(0, ui.Span{Text: ct.Text, Size: 14}); tw > 0 {
+			bw = min(tw+24, limit)
+		}
+	}
+	bub := ui.Column(c).Width(bw).MinWidth(0).Shrink(0).Clip().
+		Padding(9, 12).Gap(7).Background(bg).Radius(radii[0], radii[1], radii[2], radii[3])
+	bub.Children(func() {
+		if text := strings.TrimSpace(ct.Text); text != "" {
+			ui.Text(c, text).FontSize(14).LineHeight(1.45).TextColor(fg).Selectable()
+		}
+		if !ct.HasCard() {
+			return
+		}
+		label := msgCardTitle(ct)
+		card := ui.ButtonBase(c.Key("card")).Padding(6).Radius(10).Gap(9).AlignItems(ui.Center).AlignSelf(ui.Stretch).FocusRing(false).Label(label)
+		card.Background(fg.Alpha(0.10))
+		if card.Pressed() || card.Hovered() {
+			card.Background(fg.Alpha(0.18))
+		}
+		card.Children(func() {
+			if ct.Pic != "" {
+				a.cover(c, ct.Pic, 120, 42, 8)
+			}
+			ui.Column(c).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(fg).SingleLine()
+				sub := ""
+				if ct.Text != "" {
+					// With words leading the card, the title moves to the sub.
+					sub = ct.Title
+				}
+				if ct.Sub != "" {
+					if sub != "" {
+						sub += " · "
+					}
+					sub += ct.Sub
+				}
+				if sub != "" {
+					ui.Text(c, sub).FontSize(11).TextColor(fg.Alpha(0.72)).SingleLine()
+				}
+			})
+			ui.Icon(c, iconForward).Size(13, 13).TextColor(fg.Alpha(0.5)).Shrink(0)
+		})
+		if card.Clicked() {
+			a.openMsgCard(ct)
+		}
+	})
+}
+
+// msgCardTitle is the name the card leads with: what it names, or the
+// kind of content it is.
+func msgCardTitle(ct *netease.MessageContent) string {
+	if ct.Text != "" {
+		return ct.Text
+	}
+	switch {
+	case ct.Title != "":
+		return ct.Title
+	case ct.SongID != 0:
+		return "单曲"
+	case ct.AlbumID != 0:
+		return "专辑"
+	case ct.PlaylistID != 0:
+		return "歌单"
+	case ct.ArtistID != 0:
+		return "歌手"
+	case ct.ProgramID != 0:
+		return "节目"
+	case ct.RadioID != 0:
+		return "电台"
+	case ct.MVID != 0:
+		return "视频"
+	}
+	return "查看"
+}
+
+// openMsgCard opens what a message's card is of, in the app's pages.
+func (a *app) openMsgCard(ct *netease.MessageContent) {
+	switch {
+	case ct.AlbumID != 0:
+		a.open(route{page: pageAlbum, id: ct.AlbumID})
+	case ct.PlaylistID != 0:
+		a.open(route{page: pagePlaylist, id: ct.PlaylistID})
+	case ct.ArtistID != 0:
+		a.open(route{page: pageArtist, id: ct.ArtistID})
+	case ct.RadioID != 0:
+		a.open(route{page: pagePodcast, id: ct.RadioID})
+	case ct.SongID != 0:
+		a.playMsgSong(ct.SongID)
+	case ct.MVID != 0:
+		a.toast = "暂不支持打开视频"
+	}
+}
+
+// playMsgSong plays the song a message shares: its details come back
+// from NetEase first, as a message's JSON carries no playable source.
+func (a *app) playMsgSong(id int64) {
+	go func() {
+		tracks, err := netease.SongDetails([]int64{id})
+		a.post(func() {
+			switch {
+			case err != nil || len(tracks) == 0:
+				a.toast = "无法播放这首歌"
+			case !tracks[0].Playable():
+				a.toast = "这首歌暂时无法播放"
+			default:
+				a.pl.PlayQueue(tracks, 0)
+			}
+		})
+	}()
+}
+
+// msgComposer is the field and send button at the foot of a thread.
+func (a *app) msgComposer(c *ui.Context, t *msgThread) {
+	p := a.pal
+	_, bottom := a.insets(c)
+	pad := a.pagePadding()
+	ui.Row(c).Padding(8, pad, bottom+10, pad).Gap(8).AlignItems(ui.Center).Children(func() {
+		field := ui.Row(c).Grow(1).MinWidth(0).MinHeight(38).Radius(19).PaddingX(14).AlignItems(ui.Center).
+			Cursor(ui.CursorText).OnClick(func() { a.msgBox.Focus(c) })
+		if c.Focused(a.msgBox) {
+			field.Background(p.bg).Border(1, p.accent.Alpha(0.5))
+		} else {
+			field.Background(p.hover)
+		}
+		field.Children(func() {
+			in := ui.TextInputBase(c.Key("in"), &t.draft).Bind(&a.msgBox).Grow(1).MinWidth(0).FillHeight().
+				FontSize(14).Placeholder("私信").Label("输入私信").TextColor(p.text)
+			if a.phone {
+				in.ReturnKey(ui.ReturnSend)
+			}
+			if in.Submitted() {
+				a.sendMessage(t.uid)
+			}
+		})
+		empty := strings.TrimSpace(t.draft) == ""
+		sendBG, sendFG := p.accent, p.onAccent
+		if empty {
+			sendBG, sendFG = p.hover, p.faint
+		}
+		send := ui.ButtonBase(c.Key("send")).Size(38, 38).Radius(19).Center().Background(sendBG).
+			Label("发送").FocusRing(false).OnClick(func() { a.sendMessage(t.uid) })
+		if a.phone {
+			phonePressScale(c, send, 0.92)
+		}
+		send.Children(func() { ui.Icon(c, iconSend).Size(16, 16).TextColor(sendFG).Margin(0, 0, 0, 2) })
+	})
+}
+
+// msgPreview is the conversation row's line under the peer's name: the
+// last message's words, or a bracket of what its card is.
+func msgPreview(ct *netease.MessageContent, fromMe bool) string {
+	text := strings.TrimSpace(ct.Text)
+	if text == "" {
+		switch {
+		case ct.SongID != 0:
+			text = "[单曲]"
+		case ct.AlbumID != 0:
+			text = "[专辑]"
+		case ct.PlaylistID != 0:
+			text = "[歌单]"
+		case ct.ArtistID != 0:
+			text = "[歌手]"
+		case ct.ProgramID != 0:
+			text = "[节目]"
+		case ct.MVID != 0:
+			text = "[视频]"
+		case ct.Title != "":
+			text = "[" + ct.Title + "]"
+		default:
+			text = "[消息]"
+		}
+	}
+	if fromMe {
+		text = "我: " + text
+	}
+	return text
+}
+
+// msgTime is the conversation row's corner time, as the comment times.
+func msgTime(ms int64, now time.Time) string {
+	return commentTime(time.UnixMilli(ms), now)
+}
+
+// chatTime is the divider between messages: "15:04" today, with the day
+// on older ones.
+func chatTime(ms int64, now time.Time) string {
+	t := time.UnixMilli(ms)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	switch diff := int(day.Sub(d).Hours() / 24); {
+	case diff <= 0:
+		return t.Format("15:04")
+	case diff == 1:
+		return "昨天 " + t.Format("15:04")
+	case t.Year() == now.Year():
+		return t.Format("1月2日 15:04")
+	default:
+		return t.Format("2006年1月2日 15:04")
+	}
+}
+
+// phoneDrawerView is the panel the home bar's avatar slides in from the
+// left, as NetEase's own app does: who listens, then what they can open,
+// private messages first among them. A backdrop tap or a pull back sends
+// it away.
+func (a *app) phoneDrawerView(c *ui.Context) {
+	if !a.phoneDrawer {
+		a.drawerDrag = phoneSheetDrag{}
+		return
+	}
+	p := a.pal
+	w, _ := c.Size()
+	top, _, bottom, _ := phoneSafeArea(c)
+	panelW := min(max(0, w*0.78), 320)
+	drag := &a.drawerDrag
+	open := true
+	requestClose := func() { drag.closing = true }
+	ui.DialogBase(c.Key("drawer"), &open, func(backdrop, panel ui.Element) {
+		if !drag.built {
+			// The slide is a pose: the panel paints off the left edge and
+			// springs in, while what it holds stays tappable.
+			drag.built = true
+			panel.Jump("slide", 0)
+		}
+		slide := panel.AnimateTo("slide", 1, ui.Animation{Spring: npSpring})
+		panel.AnimatePose(ui.Pose{X: (slide - 1) * panelW}, ui.Animation{Duration: time.Nanosecond})
+		if drag.closing {
+			drag.pull.X = -panelW
+			panel.IgnoreInput(true)
+		}
+		panel.Draggable(&drag.pull, ui.DraggableOptions{
+			Axis:   ui.Horizontal,
+			Bounds: &ui.Rect{X: -panelW, W: panelW},
+			Rigid:  true,
+			Snap: func(release ui.Point) ui.Point {
+				if release.X < -panelW*0.35 {
+					drag.closing = true
+					return ui.Point{X: -panelW}
+				}
+				return ui.Point{}
+			},
+			Animation: ui.Animation{Spring: npDragSpring},
+		})
+		shown := clamp01(1 - (panelW+panel.DragOffset().X-(slide*panelW))/panelW)
+		if drag.closing && -panel.DragOffset().X >= panelW-2 {
+			a.phoneDrawer = false
+			return
+		}
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.42*shown))
+		panel.Absolute().Top(0).Bottom(0).Left(0).Width(panelW).
+			Padding(top+18, 0, max(bottom, 14), 0).Radius(0, 26, 26, 0).Clip().
+			Background(p.sidebar).TextColor(p.text).Shadow(24, 0, 48, 0, ui.RGBA(0, 0, 0, 0.3)).Label("菜单")
+		ui.Scroll(c.Key("menu")).Grow(1).MinHeight(0).Padding(0, 20).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				a.drawerHeader(c, requestClose)
+				ui.Box(c).Height(0.5).Margin(10, 4).Background(p.hairline)
+				a.drawerItem(c, iconMail, "私信", a.msgBadge(), func() {
+					requestClose()
+					a.open(route{page: pageMessages})
+				})
+				a.drawerItem(c, iconUser, "我的主页", 0, func() {
+					requestClose()
+					a.open(route{page: pageUser, id: a.profile.UserID})
+				})
+				a.drawerItem(c, iconNote, "本地音乐", 0, func() {
+					requestClose()
+					a.open(route{page: pageLocal})
+				})
+				ui.Box(c).Height(0.5).Margin(10, 4).Background(p.hairline)
+				a.drawerItem(c, iconSettings, "设置", 0, func() {
+					requestClose()
+					a.open(route{page: pageSettings})
+				})
+				a.drawerItem(c, iconSignOut, "退出登录", 0, func() {
+					requestClose()
+					a.signOut()
+				})
+			})
+		})
+	})
+	if !open {
+		// A backdrop tap slides the panel back rather than taking it away.
+		requestClose()
+	}
+}
+
+// drawerHeader is who listens, at the top of the drawer, opening their page.
+func (a *app) drawerHeader(c *ui.Context, close func()) {
+	p := a.pal
+	b := ui.ButtonBase(c.Key("me")).Height(76).Radius(12).Gap(14).AlignItems(ui.Center).FocusRing(false).
+		Label(a.profile.Nickname)
+	if b.Pressed() {
+		b.Background(p.press)
+	}
+	b.Children(func() {
+		a.avatar(c, a.profile.AvatarURL, 52, p.press)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, a.profile.Nickname).FontSize(18).FontWeight(700).SingleLine()
+			ui.Text(c, "查看个人主页").FontSize(11.5).TextColor(p.faint).SingleLine()
+		})
+		ui.Icon(c, iconForward).Size(15, 15).TextColor(p.faint)
+	})
+	if b.Clicked() {
+		close()
+		a.open(route{page: pageUser, id: a.profile.UserID})
+	}
+}
+
+// drawerItem is one row of the drawer's menu.
+func (a *app) drawerItem(c *ui.Context, icon *ui.SVG, label string, badge int, run func()) {
+	p := a.pal
+	b := ui.ButtonBase(c.Key(label)).Height(48).PaddingX(10).Gap(14).Radius(12).AlignItems(ui.Center).FocusRing(false).
+		Label(label).OnClick(run)
+	if b.Pressed() {
+		b.Background(p.press)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).Size(20, 20).TextColor(p.text)
+		ui.Text(c, label).FontSize(15).FontWeight(500).Grow(1)
+		if badge > 0 {
+			unreadPill(c, badge)
+		}
+	})
+}

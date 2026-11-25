@@ -114,6 +114,7 @@ func (a *app) phoneView(c *ui.Context) {
 		a.phoneCoverRect, a.phonePlayerMoving = ui.Rect{}, false
 		a.phonePages(c, tr, false)
 	}
+	a.phoneDrawerView(c)
 	a.phoneAlbumComments(c.Key("album-comments-sheet"))
 	a.phoneTrackSheet(c.Key("track-actions-sheet"))
 	a.phoneProgramSheet(c.Key("program-sheet"))
@@ -310,6 +311,8 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 	ui.Row(c).Absolute().Top(top).Left(0).Right(0).Height(44).PaddingX(padding).Gap(gap).AlignItems(ui.Center).Children(func() {
 		if canBack {
 			a.phoneGlassButton(c.Key("back"), iconBack, "返回", a.back)
+		} else if a.route.page != pageHome {
+			a.phoneAccountButton(c)
 		}
 		if a.route.page == pageHome {
 			a.phoneHomeBar(c)
@@ -354,6 +357,13 @@ func (a *app) phoneTitle() string {
 		return "播客"
 	case pageFeed:
 		return "动态"
+	case pageMessages:
+		if a.route.id != 0 {
+			if t := a.msgThreads[a.route.id]; t != nil && t.peer.Nickname != "" {
+				return t.peer.Nickname
+			}
+		}
+		return "私信"
 	case pageLibrary:
 		return "我的"
 	case pageSettings:
