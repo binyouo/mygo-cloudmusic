@@ -215,7 +215,8 @@ type app struct {
 	countsLoaded  bool
 	countsLoading bool
 	notices       map[messageSection]*noticeState
-	relations     map[relationKey]*relationData
+	relations        map[relationKey]*relationData
+	eventLikePending map[int64]bool
 
 	nowPlaying            bool
 	npOpen                bool    // Now Playing as it last showed: open or not

@@ -73,8 +73,36 @@ func (a *app) event(c *ui.Context, e *netease.Event) {
 		case ct.Video:
 			ui.Text(c, "分享了视频，暂不支持在应用内观看").FontSize(12.5).TextColor(p.muted)
 		}
-		ui.Text(c, fmt.Sprintf("%s 赞 · %s 评论 · %s 转发", count(e.Info.LikedCount), count(e.Info.CommentCount), count(e.Info.ShareCount))).
-			FontSize(12).TextColor(p.muted)
+		a.eventActions(c, e)
+	})
+}
+
+// eventActions is the row under a post. Only the like is writable here;
+// comments and shares still report their counts ahead of the comment UI.
+func (a *app) eventActions(c *ui.Context, e *netease.Event) {
+	p := a.pal
+	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+		label := fmt.Sprintf("%s 赞", count(e.Info.LikedCount))
+		icon, color := iconThumb, p.muted
+		if e.Liked {
+			icon, color = iconThumbFill, p.accent
+		}
+		like := ui.ButtonBase(c.Key("like")).Height(30).PaddingX(6).Gap(5).Radius(8).AlignItems(ui.Center).FocusRing(false).
+			Label(label).Disabled(e.ThreadID == "")
+		if !a.phone && like.Hovered() {
+			like.Background(p.hover)
+		}
+		if a.phone && like.Pressed() {
+			like.Background(p.press)
+		}
+		like.Children(func() {
+			ui.Icon(c, icon).Size(15, 15).TextColor(color)
+			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(color).SingleLine()
+		})
+		if like.Clicked() {
+			a.toggleEventLike(e)
+		}
+		ui.Text(c, fmt.Sprintf("%s 评论 · %s 转发", count(e.Info.CommentCount), count(e.Info.ShareCount))).FontSize(12).TextColor(p.muted).SingleLine()
 	})
 }
 

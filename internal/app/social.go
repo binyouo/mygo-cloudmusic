@@ -11,6 +11,7 @@ var (
 	userFollows   = netease.UserFollows
 	userFolloweds = netease.UserFolloweds
 	followUser    = netease.FollowUser
+	resourceLike  = netease.ResourceLike
 )
 
 // relationKind is whether a relations page shows the people a user
@@ -189,6 +190,70 @@ func (a *app) setUserFollowed(uid int64, followed bool) {
 				st.items[i].Mutual = false
 			case key.kind == relationFollowers:
 				st.items[i].Mutual = true
+			}
+		}
+	}
+}
+
+// toggleEventLike likes an event or takes its like back optimistically.
+// The same event can show in the followed feed and on an artist page, so
+// every loaded copy moves together.
+func (a *app) toggleEventLike(e *netease.Event) {
+	if e.ThreadID == "" || a.profile == nil {
+		return
+	}
+	if a.eventLikePending == nil {
+		a.eventLikePending = map[int64]bool{}
+	}
+	if a.eventLikePending[e.ID] {
+		return
+	}
+	before, beforeCount := e.Liked, e.Info.LikedCount
+	like := !before
+	count := beforeCount
+	if like {
+		count++
+	} else {
+		count = max(0, count-1)
+	}
+	a.eventLikePending[e.ID] = true
+	a.setEventLiked(e.ID, like, count)
+	thread, revision := e.ThreadID, a.accountRevision
+	go func() {
+		err := resourceLike(thread, like)
+		a.post(func() {
+			if revision != a.accountRevision {
+				return
+			}
+			a.finishEventLike(e.ID, before, beforeCount, err)
+		})
+	}()
+}
+
+// finishEventLike settles an event-like write, restoring the optimistic
+// heart and count when NetEase refuses it.
+func (a *app) finishEventLike(id int64, before bool, beforeCount int, err error) {
+	delete(a.eventLikePending, id)
+	if err == nil {
+		return
+	}
+	a.setEventLiked(id, before, beforeCount)
+	a.toast = "操作失败，请稍后再试"
+}
+
+// setEventLiked applies an event's heart and count to every loaded copy.
+func (a *app) setEventLiked(id int64, liked bool, count int) {
+	for i := range a.feedEvents {
+		if a.feedEvents[i].ID == id {
+			a.feedEvents[i].Liked, a.feedEvents[i].Info.Liked = liked, liked
+			a.feedEvents[i].Info.LikedCount = count
+		}
+	}
+	for _, d := range a.artists {
+		for i := range d.events {
+			if d.events[i].ID == id {
+				d.events[i].Liked, d.events[i].Info.Liked = liked, liked
+				d.events[i].Info.LikedCount = count
 			}
 		}
 	}

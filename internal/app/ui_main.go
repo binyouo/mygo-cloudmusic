@@ -278,6 +278,7 @@ func (a *app) sidebar(c *ui.Context) {
 			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts})
 			a.navItem(c, iconNote, "本地音乐", route{page: pageLocal})
 			a.navItem(c, iconPodcast, "播客", route{page: pagePodcasts})
+			a.navItem(c, iconFeed, "动态", route{page: pageFeed})
 			a.navItem(c, iconMail, "消息", route{page: pageMessages}, a.messageBadge())
 			if a.searched.query != "" {
 				a.navItem(c, iconSearch, "搜索结果", a.searched)
