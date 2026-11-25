@@ -316,7 +316,9 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 	at := parts.Track.AnimateTo("at", float32(*selected), ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}})
 	n := len(labels)
 	dark := t.Dark
-	parts.Track.Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
+	// The control hugs its segments, as macOS draws it: placed in a column
+	// it would otherwise stretch the whole width with dead track.
+	parts.Track.Width(float32(n)*width + 2*inset).Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
 		// Hairlines between segments, but beside the capsule.
 		for i := 1; i < n; i++ {
 			if d := float32(i) - at; d > -1 && d < 2 {
