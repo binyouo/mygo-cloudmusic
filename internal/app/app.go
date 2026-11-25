@@ -33,6 +33,7 @@ const (
 	pageSettings
 	pageFeed
 	pageMessages
+	pageRelations
 )
 
 type route struct {
@@ -41,6 +42,8 @@ type route struct {
 	id int64
 	// section is a page's subsection: zero is each page's own default.
 	section messageSection
+	// relation is which list a relations page shows: zero is following.
+	relation relationKind
 	// query and kind are what a search page searched for.
 	query string
 	kind  netease.SearchType
@@ -212,6 +215,7 @@ type app struct {
 	countsLoaded  bool
 	countsLoading bool
 	notices       map[messageSection]*noticeState
+	relations     map[relationKey]*relationData
 
 	nowPlaying            bool
 	npOpen                bool    // Now Playing as it last showed: open or not

@@ -364,6 +364,8 @@ func (a *app) phoneTitle() string {
 			}
 		}
 		return "消息"
+	case pageRelations:
+		return a.route.relation.title()
 	case pageLibrary:
 		return "我的"
 	case pageSettings:

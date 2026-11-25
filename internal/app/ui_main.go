@@ -214,6 +214,8 @@ func (a *app) load(r route) {
 		} else {
 			a.loadNotifications(r.section, false)
 		}
+	case pageRelations:
+		a.loadRelations(relationKey{uid: r.id, kind: r.relation}, false)
 	}
 }
 
@@ -496,6 +498,8 @@ func (a *app) content(c *ui.Context) {
 		a.phoneFeed(c)
 	case pageMessages:
 		a.messagesPage(c)
+	case pageRelations:
+		a.relationsPage(c)
 	case pageLocal:
 		a.localPage(c)
 	case pageLibrary:
