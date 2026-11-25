@@ -145,7 +145,7 @@ func (a *app) phoneEventComments(c *ui.Context) {
 		a.closeEventComments()
 		return
 	}
-	a.phoneBottomSheet(c, "评论", 0, false, a.closeEventComments, nil, nil, func() {
+	a.phoneBottomSheetKeyed(c, "event-comments", "评论", 0, false, a.closeEventComments, nil, nil, func() {
 		ui.Scroll(c.Key("thread")).Grow(1).MinHeight(0).TrackScroll(&cs.scroll).Children(func() {
 			ui.Column(c).Gap(2).Children(func() { a.commentList(c, cs) })
 		})

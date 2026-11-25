@@ -1388,6 +1388,12 @@ func phoneOptionDivider(c *ui.Context, fg ui.Color) {
 const phonePanelMaxWidth, phonePanelSidePad = 560, 14
 
 func (a *app) phoneBottomSheet(c *ui.Context, title string, heightLimit float32, playbackColors bool, dismiss, leading, header, body func()) {
+	a.phoneBottomSheetKeyed(c, title, title, heightLimit, playbackColors, dismiss, leading, header, body)
+}
+
+// phoneBottomSheetKeyed is phoneBottomSheet with a drag identity apart from
+// its visible title, so two sheets both called 评论 do not share a pull.
+func (a *app) phoneBottomSheetKeyed(c *ui.Context, dragKey, title string, heightLimit float32, playbackColors bool, dismiss, leading, header, body func()) {
 	width, height := c.Size()
 	top, right, bottom, left := phoneSafeArea(c)
 	room := max(0, width-left-right)
@@ -1414,13 +1420,13 @@ func (a *app) phoneBottomSheet(c *ui.Context, title string, heightLimit float32,
 	}
 	callerDismiss := dismiss
 	dismiss = func() {
-		delete(a.phoneSheetDrags, title)
+		delete(a.phoneSheetDrags, dragKey)
 		callerDismiss()
 	}
-	drag := a.phoneSheetDrags[title]
+	drag := a.phoneSheetDrags[dragKey]
 	if drag == nil {
 		drag = &phoneSheetDrag{}
-		a.phoneSheetDrags[title] = drag
+		a.phoneSheetDrags[dragKey] = drag
 	}
 	open := true
 	requestClose := func() { drag.closing = true }
