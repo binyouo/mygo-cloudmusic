@@ -144,6 +144,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.loadLiked(prof.UserID)
 	a.loadMine(prof.UserID)
 	a.loadConversations(false)
+	a.loadMessageCounts()
 }
 
 func (a *app) openLogin() {

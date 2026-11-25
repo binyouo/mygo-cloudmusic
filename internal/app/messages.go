@@ -17,6 +17,7 @@ var (
 	msgConversations = netease.Conversations
 	msgHistory       = netease.MessageHistory
 	msgSend          = netease.SendMessage
+	messageCounts    = netease.MessageCounts
 )
 
 // msgPageSize is how many conversations or messages a page asks for.
@@ -313,6 +314,7 @@ func (a *app) loadConversations(more bool) {
 // refreshMessages asks the inbox anew, as the app's polls and its
 // window coming to the front do.
 func (a *app) refreshMessages() {
+	a.loadMessageCounts()
 	if a.route.page == pageMessages && a.route.id == 0 && a.route.section != messagePrivate {
 		a.loadNotifications(a.route.section, false)
 		return
@@ -337,6 +339,7 @@ func (a *app) watchMessages() {
 			}
 			awake := a.phone && !a.phoneSuspended || a.win.IsFocused() || a.wallpaper.active
 			if a.profile != nil && awake {
+				a.loadMessageCounts()
 				if a.route.page == pageMessages && a.route.id == 0 && a.route.section != messagePrivate {
 					a.loadNotifications(a.route.section, false)
 				} else {
@@ -504,11 +507,40 @@ func (a *app) noticeUnread(section messageSection) int {
 	return unread
 }
 
+// loadMessageCounts refreshes the server-side category counts. They let
+// the entry badge reflect categories whose first page has not been opened.
+func (a *app) loadMessageCounts() {
+	if a.profile == nil || a.countsLoading {
+		return
+	}
+	a.countsLoading = true
+	revision := a.accountRevision
+	go func() {
+		counts, err := messageCounts()
+		a.post(func() {
+			if revision != a.accountRevision {
+				return
+			}
+			a.countsLoading = false
+			if err == nil {
+				a.msgCounts, a.countsLoaded = counts, true
+			}
+		})
+	}()
+}
+
 // messageBadge is the total unread count of the message-center entry.
 func (a *app) messageBadge() int {
 	total := a.msgBadge()
-	for _, section := range []messageSection{messageComments, messageMentions, messageNotices} {
-		total += a.noticeUnread(section)
+	server := []int{a.msgCounts.Comments, a.msgCounts.Mentions, a.msgCounts.Notices}
+	for i, section := range []messageSection{messageComments, messageMentions, messageNotices} {
+		unread := a.noticeUnread(section)
+		// Before a category has loaded, the server's count is all there is;
+		// after it has, its local read mark is the quieter and fresher one.
+		if a.countsLoaded && !a.noticeStateFor(section).page.loaded {
+			unread = server[i]
+		}
+		total += unread
 	}
 	return total
 }
@@ -518,5 +550,6 @@ func (a *app) messageBadge() int {
 func (a *app) clearSocial() {
 	a.clearMessages()
 	a.notices = nil
+	a.msgCounts, a.countsLoaded, a.countsLoading = netease.MessageCount{}, false, false
 	a.feedEvents, a.feedPage, a.feedBefore = nil, paged{}, 0
 }

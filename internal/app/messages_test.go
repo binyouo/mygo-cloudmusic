@@ -275,3 +275,72 @@ func TestMessageCenterBadge(t *testing.T) {
 		t.Fatalf("badge %d", got)
 	}
 }
+
+// The message center's category tab switches routes without losing the
+// loaded category, and a music notification opens what it points to.
+func TestMessageCenterTabsAndNotificationOpen(t *testing.T) {
+	defer stubMessages(nil)()
+	old := commentNotifications
+	defer func() { commentNotifications = old }()
+	commentNotifications = func(uid int64, limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		return nil, 0, false, nil
+	}
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgPage.loaded = true
+	st := a.noticeStateFor(messageComments)
+	st.page.loaded = true
+	st.items = []netease.Notification{{
+		ID: 1, Kind: netease.NoticeComment, Time: 1_700_000_000_000,
+		User: netease.User{UserID: 7, Nickname: "乐迷"}, Action: "评论了你", Text: "这张真好听",
+		AlbumID: 42, ResourceName: "叶惠美",
+	}}
+	a.open(route{page: pageMessages})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("评论"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route.page != pageMessages || a.route.section != messageComments {
+		t.Fatalf("category route %+v", a.route)
+	}
+	if err := tt.Click("叶惠美"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route != (route{page: pageAlbum, id: 42}) {
+		t.Fatalf("notification opened %+v", a.route)
+	}
+}
+
+// The desktop sidebar and phone drawer both call the entry 消息 and open
+// the message center.
+func TestMessageEntriesUseMessageCenterName(t *testing.T) {
+	defer stubMessages(nil)()
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgPage.loaded = true
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("消息"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route != (route{page: pageMessages}) {
+		t.Fatalf("desktop entry opened %+v", a.route)
+	}
+
+	a = newTestApp()
+	a.settings = defaultSettings()
+	a.phone = true
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.phoneDrawer = true
+	a.msgPage.loaded = true
+	tt = ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+	tapPhone(t, tt, "消息")
+	if a.route != (route{page: pageMessages}) {
+		t.Fatalf("phone entry opened %+v", a.route)
+	}
+}

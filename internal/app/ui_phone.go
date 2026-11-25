@@ -363,7 +363,7 @@ func (a *app) phoneTitle() string {
 				return t.peer.Nickname
 			}
 		}
-		return "私信"
+		return "消息"
 	case pageLibrary:
 		return "我的"
 	case pageSettings:

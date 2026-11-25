@@ -10,18 +10,53 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
-// messagesPage is 私信: the inbox's conversations, or one of them open,
-// as route.id names the other account (0 is the inbox).
+// messagesPage is 消息: the private-message inbox or one notification
+// category, or one conversation open as route.id names the other account.
 func (a *app) messagesPage(c *ui.Context) {
 	if a.profile == nil {
-		a.centered(c, "登录后查看私信", a.openLogin)
+		a.centered(c, "登录后查看消息", a.openLogin)
 		return
 	}
-	if a.route.id == 0 {
+	if a.route.id != 0 {
+		a.threadPage(c, a.route.id)
+		return
+	}
+	if a.route.section == messagePrivate {
 		a.inboxPage(c)
 	} else {
-		a.threadPage(c, a.route.id)
+		a.noticesPage(c, a.route.section)
 	}
+}
+
+// messageCategoryLabels is the order the message center's tabs show in;
+// messageSection's values are the indexes into it.
+func messageCategoryLabels() []string {
+	return []string{"私信", "评论", "@我", "通知"}
+}
+
+// messageTabs chooses the message center's category. It replaces the
+// current route rather than pushing every tab onto the back history.
+func (a *app) messageTabs(c *ui.Context) {
+	labels := messageCategoryLabels()
+	selected := int(a.route.section)
+	changed := false
+	if a.phone {
+		changed = a.phoneTabs(c, &selected, labels...)
+	} else {
+		changed = segmented(c.Key("message-tabs"), &selected, labels...)
+	}
+	if changed {
+		a.show(route{page: pageMessages, section: messageSection(selected)})
+	}
+}
+
+// messageHeading is the page's title and category tabs, shared by its
+// loading, empty and loaded lists.
+func (a *app) messageHeading(c *ui.Context) {
+	a.heading(c, "消息", "")
+	ui.Box(c).Margin(-6, 0, 14, 0).Children(func() {
+		a.messageTabs(c)
+	})
 }
 
 // inboxPage is the list of conversations, newest first as NetEase sends
@@ -42,7 +77,7 @@ func (a *app) inboxPage(c *ui.Context) {
 		ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 			a.startMark(c)
 			defer a.endMark(c)
-			a.heading(c, "私信", "")
+			a.messageHeading(c)
 			for range 7 {
 				ui.Row(c).Height(64).Gap(12).AlignItems(ui.Center).Children(func() {
 					s.bone(c, 22).Size(44, 44)
@@ -57,7 +92,7 @@ func (a *app) inboxPage(c *ui.Context) {
 		ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 			a.startMark(c)
 			defer a.endMark(c)
-			a.heading(c, "私信", "")
+			a.messageHeading(c)
 			ui.Column(c).AlignItems(ui.Center).Padding(80, 0).Gap(8).Children(func() {
 				ui.Icon(c, iconMail).Size(34, 34).TextColor(p.faint)
 				ui.Text(c, "还没有私信").FontSize(14).TextColor(p.muted)
@@ -71,7 +106,7 @@ func (a *app) inboxPage(c *ui.Context) {
 			case 0:
 				ui.Column(c).Children(func() {
 					a.startMark(c)
-					a.heading(c, "私信", "")
+					a.messageHeading(c)
 				})
 			case len(convs) + 1:
 				ui.Column(c).Children(func() {
@@ -82,6 +117,174 @@ func (a *app) inboxPage(c *ui.Context) {
 				a.conversationRow(c, &convs[i-1])
 			}
 		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+	}
+}
+
+// noticeScroll keeps each desktop category's place; on the phone the
+// route-keyed page scroll already does, including edge-swipe continuity.
+func (a *app) noticeScroll(st *noticeState) *ui.ScrollState {
+	if a.phone {
+		return a.ps()
+	}
+	return &st.scroll
+}
+
+// noticesPage is one notification category's list: who acted, what they
+// said or did, and the music or page it opens.
+func (a *app) noticesPage(c *ui.Context, section messageSection) {
+	p := a.pal
+	st := a.noticeStateFor(section)
+	top, bottom := a.insets(c)
+	pad := a.pagePadding()
+	scroll := a.noticeScroll(st)
+	a.underTop = scroll.Y > 0
+	emptyIcon, emptyText := iconComment, "还没有评论消息"
+	switch section {
+	case messageMentions:
+		emptyIcon, emptyText = iconUser, "还没有人提到你"
+	case messageNotices:
+		emptyIcon, emptyText = iconMail, "还没有通知"
+	}
+	switch {
+	case st.page.err != "" && !st.page.loaded:
+		ui.Scroll(c.Key("notices")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.messageHeading(c)
+			ui.Column(c).AlignItems(ui.Center).Padding(70, 0).Gap(12).Children(func() {
+				ui.Text(c, st.page.err).FontSize(13).TextColor(p.muted)
+				if a.settingButton(c, "retry", "重试", false).Clicked() {
+					a.loadNotifications(section, false)
+				}
+			})
+		})
+	case !st.page.loaded:
+		a.loadNotifications(section, false)
+		s := a.pageShimmer(c)
+		ui.Scroll(c.Key("notices")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.messageHeading(c)
+			for range 6 {
+				ui.Row(c).Height(76).Gap(12).AlignItems(ui.Center).Children(func() {
+					s.bone(c, 22).Size(44, 44)
+					ui.Column(c).Grow(1).Gap(7).Children(func() {
+						s.text(c, 13.5, 1.2).Width(150)
+						s.text(c, 12.5, 1.2).Width(230)
+					})
+				})
+			}
+		})
+	case len(st.items) == 0:
+		ui.Scroll(c.Key("notices")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.messageHeading(c)
+			ui.Column(c).AlignItems(ui.Center).Padding(80, 0).Gap(8).Children(func() {
+				ui.Icon(c, emptyIcon).Size(34, 34).TextColor(p.faint)
+				ui.Text(c, emptyText).FontSize(14).TextColor(p.muted)
+			})
+		})
+	default:
+		items := st.items
+		ui.List(c.Key("notices"), a.ls(), len(items)+2, func(i int) {
+			switch i {
+			case 0:
+				ui.Column(c).Children(func() {
+					a.startMark(c)
+					a.messageHeading(c)
+				})
+			case len(items) + 1:
+				ui.Column(c).Children(func() {
+					defer a.endMark(c)
+					a.pageFoot(c, &st.page, func() { a.loadNotifications(section, true) })
+				})
+			default:
+				a.noticeRow(c, &items[i-1])
+			}
+		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+	}
+}
+
+// noticeRow is one message-center notification. The row opens what the
+// notice points at, or whoever acted when it names nothing else.
+func (a *app) noticeRow(c *ui.Context, n *netease.Notification) {
+	p := a.pal
+	name := n.User.Nickname
+	if name == "" {
+		name = "网易云音乐"
+	}
+	label := n.ResourceName
+	if label == "" {
+		label = name
+		if n.Action != "" {
+			label += " " + n.Action
+		}
+	}
+	b := ui.ButtonBase(c.Key(noticeKey(*n))).MinHeight(74).Padding(6, 8).Gap(12).Radius(10).AlignItems(ui.Center).FocusRing(false).
+		Label(label)
+	if a.phone {
+		phonePressScale(c, b, 0.98)
+	} else if b.Hovered() {
+		b.Background(p.hover)
+	}
+	if a.phone && b.Pressed() {
+		b.Background(p.press)
+	}
+	b.Children(func() {
+		a.avatar(c, n.User.AvatarURL, 44, p.hover)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, name).FontSize(13.5).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
+				if n.Action != "" {
+					ui.Text(c, n.Action).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+				}
+			})
+			if n.Text != "" {
+				ui.Text(c, n.Text).FontSize(12.5).TextColor(p.text).SingleLine()
+			}
+			sub := n.ResourceName
+			if n.Quote != "" {
+				if sub != "" {
+					sub += " · "
+				}
+				sub += "“" + n.Quote + "”"
+			}
+			if sub != "" {
+				ui.Text(c, sub).FontSize(12).TextColor(p.muted).SingleLine()
+			}
+		})
+		ui.Text(c, msgTime(n.Time, c.Now())).FontSize(11).TextColor(p.faint).SingleLine().AlignSelf(ui.Start).Padding(2, 0, 0, 0)
+	})
+	if b.Clicked() {
+		a.openNotification(n)
+	}
+}
+
+// openNotification opens the resource a notification is about where the
+// app has a page for it; a shared song plays, and an event returns to 动态.
+func (a *app) openNotification(n *netease.Notification) {
+	switch {
+	case n.AlbumID != 0:
+		a.open(route{page: pageAlbum, id: n.AlbumID})
+	case n.PlaylistID != 0:
+		a.open(route{page: pagePlaylist, id: n.PlaylistID})
+	case n.ArtistID != 0:
+		a.open(route{page: pageArtist, id: n.ArtistID})
+	case n.ProgramID != 0:
+		a.open(route{page: pagePodcast, id: n.ProgramID})
+	case n.RadioID != 0:
+		a.open(route{page: pagePodcast, id: n.RadioID})
+	case n.EventID != 0:
+		a.open(route{page: pageFeed})
+	case n.SongID != 0:
+		a.playMsgSong(n.SongID)
+	case n.MVID != 0:
+		a.toast = "暂不支持打开视频"
+	case n.UserID != 0:
+		a.open(route{page: pageUser, id: n.UserID})
+	case n.User.UserID != 0:
+		a.open(route{page: pageUser, id: n.User.UserID})
 	}
 }
 
@@ -512,7 +715,7 @@ func (a *app) phoneDrawerView(c *ui.Context) {
 			ui.Column(c).Gap(2).Children(func() {
 				a.drawerHeader(c, requestClose)
 				ui.Box(c).Height(0.5).Margin(10, 4).Background(p.hairline)
-				a.drawerItem(c, iconMail, "私信", a.msgBadge(), func() {
+				a.drawerItem(c, iconMail, "消息", a.messageBadge(), func() {
 					requestClose()
 					a.open(route{page: pageMessages})
 				})
