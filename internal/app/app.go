@@ -214,9 +214,11 @@ type app struct {
 	msgCounts     netease.MessageCount
 	countsLoaded  bool
 	countsLoading bool
-	notices       map[messageSection]*noticeState
-	relations        map[relationKey]*relationData
-	eventLikePending map[int64]bool
+	notices            map[messageSection]*noticeState
+	relations          map[relationKey]*relationData
+	eventLikePending   map[int64]bool
+	eventCommentStates map[int64]*commentState
+	eventCommentOpen   int64
 
 	nowPlaying            bool
 	npOpen                bool    // Now Playing as it last showed: open or not

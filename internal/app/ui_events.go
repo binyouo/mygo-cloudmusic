@@ -74,6 +74,9 @@ func (a *app) event(c *ui.Context, e *netease.Event) {
 			ui.Text(c, "分享了视频，暂不支持在应用内观看").FontSize(12.5).TextColor(p.muted)
 		}
 		a.eventActions(c, e)
+		if !a.phone && a.eventCommentOpen == e.ID {
+			a.eventCommentPanel(c, e)
+		}
 	})
 }
 
@@ -102,7 +105,51 @@ func (a *app) eventActions(c *ui.Context, e *netease.Event) {
 		if like.Clicked() {
 			a.toggleEventLike(e)
 		}
-		ui.Text(c, fmt.Sprintf("%s 评论 · %s 转发", count(e.Info.CommentCount), count(e.Info.ShareCount))).FontSize(12).TextColor(p.muted).SingleLine()
+		commentLabel := fmt.Sprintf("%s 评论", count(e.Info.CommentCount))
+		comments := ui.ButtonBase(c.Key("comments")).Height(30).PaddingX(6).Gap(5).Radius(8).AlignItems(ui.Center).FocusRing(false).
+			Label(commentLabel).Disabled(e.ThreadID == "")
+		if !a.phone && comments.Hovered() {
+			comments.Background(p.hover)
+		}
+		if a.phone && comments.Pressed() {
+			comments.Background(p.press)
+		}
+		comments.Children(func() {
+			ui.Icon(c, iconComment).Size(15, 15).TextColor(p.muted)
+			ui.Text(c, commentLabel).FontSize(12).FontWeight(500).TextColor(p.muted).SingleLine()
+		})
+		if comments.Clicked() {
+			a.openEventComments(e)
+		}
+		ui.Text(c, fmt.Sprintf("%s 转发", count(e.Info.ShareCount))).FontSize(12).TextColor(p.muted).SingleLine()
+	})
+}
+
+// eventCommentPanel is the desktop's inline discussion under its post.
+func (a *app) eventCommentPanel(c *ui.Context, e *netease.Event) {
+	cs := a.eventComments(e)
+	ui.Column(c.Key("event-comments")).Margin(8, 0, 0, 0).Radius(12).Background(a.pal.hover.Alpha(0.45)).Padding(4, 4, 8, 4).Children(func() {
+		a.commentEditor(c.Key("editor"), cs, "动态评论", "写下你的评论…", "发表评论", func() { a.publishComment(cs) })
+		a.commentList(c, cs)
+	})
+}
+
+// phoneEventComments is the phone's bottom-sheet discussion of the open event.
+func (a *app) phoneEventComments(c *ui.Context) {
+	id := a.eventCommentOpen
+	if !a.phone || id == 0 {
+		return
+	}
+	cs := a.eventCommentStates[id]
+	if cs == nil {
+		a.closeEventComments()
+		return
+	}
+	a.phoneBottomSheet(c, "评论", 0, false, a.closeEventComments, nil, nil, func() {
+		ui.Scroll(c.Key("thread")).Grow(1).MinHeight(0).TrackScroll(&cs.scroll).Children(func() {
+			ui.Column(c).Gap(2).Children(func() { a.commentList(c, cs) })
+		})
+		a.commentEditor(c.Key("editor"), cs, "动态评论", "写下你的评论…", "发表评论", func() { a.publishComment(cs) })
 	})
 }
 

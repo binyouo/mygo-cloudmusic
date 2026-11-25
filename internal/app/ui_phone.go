@@ -116,6 +116,7 @@ func (a *app) phoneView(c *ui.Context) {
 	}
 	a.phoneDrawerView(c)
 	a.phoneAlbumComments(c.Key("album-comments-sheet"))
+	a.phoneEventComments(c.Key("event-comments-sheet"))
 	a.phoneTrackSheet(c.Key("track-actions-sheet"))
 	a.phoneProgramSheet(c.Key("program-sheet"))
 	a.phonePlaylistActionsSheet(c.Key("playlist-actions-sheet"))

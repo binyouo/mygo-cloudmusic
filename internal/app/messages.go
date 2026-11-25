@@ -552,6 +552,7 @@ func (a *app) clearSocial() {
 	a.notices = nil
 	a.relations = nil
 	a.eventLikePending = nil
+	a.eventCommentStates, a.eventCommentOpen = nil, 0
 	a.msgCounts, a.countsLoaded, a.countsLoading = netease.MessageCount{}, false, false
 	a.feedEvents, a.feedPage, a.feedBefore = nil, paged{}, 0
 }

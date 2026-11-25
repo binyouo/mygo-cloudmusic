@@ -195,6 +195,46 @@ func (a *app) setUserFollowed(uid int64, followed bool) {
 	}
 }
 
+// eventComments returns the comment state belonging to one event, keeping
+// every event's pagination, draft and reply target separate.
+func (a *app) eventComments(e *netease.Event) *commentState {
+	if a.eventCommentStates == nil {
+		a.eventCommentStates = map[int64]*commentState{}
+	}
+	cs := a.eventCommentStates[e.ID]
+	if cs == nil {
+		cs = &commentState{track: e.ID, thread: e.ThreadID}
+		a.eventCommentStates[e.ID] = cs
+	}
+	if cs.thread == "" {
+		cs.thread = e.ThreadID
+	}
+	return cs
+}
+
+// openEventComments opens an event's discussion. On the desktop a second
+// click of its count closes the inline panel; on the phone the sheet's own
+// close controls dismiss it.
+func (a *app) openEventComments(e *netease.Event) {
+	if e.ThreadID == "" {
+		return
+	}
+	if !a.phone && a.eventCommentOpen == e.ID {
+		a.closeEventComments()
+		return
+	}
+	a.eventCommentOpen = e.ID
+	cs := a.eventComments(e)
+	if !cs.loaded && !cs.loading {
+		a.loadComments(cs)
+	}
+}
+
+// closeEventComments dismisses whichever event discussion is open.
+func (a *app) closeEventComments() {
+	a.eventCommentOpen = 0
+}
+
 // toggleEventLike likes an event or takes its like back optimistically.
 // The same event can show in the followed feed and on an artist page, so
 // every loaded copy moves together.
