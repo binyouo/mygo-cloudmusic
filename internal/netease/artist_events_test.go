@@ -1,6 +1,11 @@
 package netease
 
-import "testing"
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
 
 // An event's content comes as a string of JSON, sharing a song in the old
 // shape, or passing on another event, whose words show with its poster's.
@@ -15,5 +20,23 @@ func TestDecodeEvent(t *testing.T) {
 	}
 	if c := decodeEvent(`{"msg":"看","mv":{"id":3}}`); !c.Video {
 		t.Fatal("an MV isn't a video")
+	}
+}
+
+// A followed-feed event carries the thread NetEase likes and comments by,
+// and whether the listener already liked it.
+func TestEventThreadAndLikedDecode(t *testing.T) {
+	old := httpClient
+	defer func() { httpClient = old }()
+	httpClient = &http.Client{Transport: weapiTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"code":200,"event":[{"id":11,"threadId":"A_EV_2_123_77","eventTime":1700000000000,"user":{"userId":123,"nickname":"朋友"},"json":"{\"msg\":\"hi\"}","info":{"likedCount":2,"commentCount":1,"shareCount":0,"liked":true}}],"lasttime":1,"more":true}`
+		return &http.Response{StatusCode: 200, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	events, _, _, err := FollowFeed(1, -1)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("feed %v %+v", events, err)
+	}
+	if events[0].ThreadID != "A_EV_2_123_77" || !events[0].Liked {
+		t.Fatalf("event thread %+v", events[0])
 	}
 }

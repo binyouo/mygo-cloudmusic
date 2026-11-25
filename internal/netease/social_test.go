@@ -108,3 +108,80 @@ func sealedData(t *testing.T, params string) map[string]any {
 	}
 	return out
 }
+
+// Follow pages decode the people in them and send the pagination cursor
+// each endpoint expects: offset for following, lasttime for followers.
+func TestUserRelationPages(t *testing.T) {
+	old := httpClient
+	defer func() { httpClient = old }()
+	oldSecret := weapiSecret
+	defer func() { weapiSecret = oldSecret }()
+	weapiSecret = func() string { return "abcdefghijklmnop" }
+	type call struct {
+		path string
+		data map[string]any
+	}
+	calls := make(chan call, 2)
+	httpClient = &http.Client{Jar: sessionJar(nil), Transport: weapiTransport(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(b))
+		calls <- call{r.URL.Path, sealedData(t, form.Get("params"))}
+		body := `{"code":200,"follow":[],"more":false}`
+		if r.URL.Path == "/weapi/user/getfolloweds/42" {
+			body = `{"code":200,"followeds":[{"userId":8,"nickname":"粉丝","avatarUrl":"a","signature":"签名","mutual":true,"followed":true,"time":99}],"lasttime":99,"more":true}`
+		}
+		return &http.Response{StatusCode: 200, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+
+	if _, _, err := UserFollows(42, 30, 60); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-calls; got.path != "/weapi/user/getfollows/42" || got.data["offset"] != float64(60) {
+		t.Fatalf("follows request %+v", got)
+	}
+	people, last, more, err := UserFolloweds(42, 30, 1234)
+	if err != nil || !more || last != 99 || len(people) != 1 {
+		t.Fatalf("followeds %v %+v %d %v", people, more, last, err)
+	}
+	if people[0].UserID != 8 || !people[0].Mutual || !people[0].Followed || people[0].Time != 99 {
+		t.Fatalf("person %+v", people[0])
+	}
+	if got := <-calls; got.path != "/weapi/user/getfolloweds/42" || got.data["lasttime"] != float64(1234) {
+		t.Fatalf("followeds request %+v", got)
+	}
+}
+
+// Following a user and liking an event use the web endpoints NetEase's
+// own clients use, carrying the target in their encrypted form.
+func TestUserRelationActionsAndResourceLike(t *testing.T) {
+	old := httpClient
+	defer func() { httpClient = old }()
+	oldSecret := weapiSecret
+	defer func() { weapiSecret = oldSecret }()
+	weapiSecret = func() string { return "abcdefghijklmnop" }
+	type call struct {
+		path string
+		data map[string]any
+	}
+	calls := make(chan call, 2)
+	httpClient = &http.Client{Jar: sessionJar(nil), Transport: weapiTransport(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(b))
+		calls <- call{r.URL.Path, sealedData(t, form.Get("params"))}
+		return &http.Response{StatusCode: 200, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":200}`)), Request: r}, nil
+	})}
+
+	if err := FollowUser(42, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-calls; got.path != "/weapi/user/delfollow/42" {
+		t.Fatalf("unfollow request %+v", got)
+	}
+	if err := ResourceLike("A_EV_2_123_77", false); err != nil {
+		t.Fatal(err)
+	}
+	got := <-calls
+	if got.path != "/weapi/resource/unlike" || got.data["threadId"] != "A_EV_2_123_77" {
+		t.Fatalf("resource unlike request %+v", got)
+	}
+}

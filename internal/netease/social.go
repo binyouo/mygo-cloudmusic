@@ -432,3 +432,112 @@ func MessageCounts() (MessageCount, error) {
 	}
 	return decodeMessageCounts(raw), nil
 }
+
+// UserRelation is a person in a follow or follower list, with the
+// listener's relationship to them as NetEase reports it.
+type UserRelation struct {
+	User
+	Mutual   bool  `json:"mutual"`   // they and the listener follow each other
+	Followed bool  `json:"followed"` // the listener follows them
+	Time     int64 `json:"time"`     // Unix milliseconds, the followers cursor
+}
+
+func relationRows(raw []json.RawMessage) []UserRelation {
+	out := make([]UserRelation, 0, len(raw))
+	for _, row := range raw {
+		var u UserRelation
+		if json.Unmarshal(row, &u) == nil && u.UserID != 0 {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// UserFollows returns the accounts uid follows, paginated by offset.
+func UserFollows(uid int64, limit, offset int) (people []UserRelation, more bool, err error) {
+	var res struct {
+		apiError
+		Follow  []json.RawMessage `json:"follow"`
+		Data    []json.RawMessage `json:"data"`
+		More    bool              `json:"more"`
+		HasMore bool              `json:"hasMore"`
+	}
+	data := map[string]any{"limit": limit, "offset": offset, "total": "true"}
+	path := "/api/user/getfollows/" + strconv.FormatInt(uid, 10)
+	if err := weapiPost(path, data, &res); err != nil {
+		return nil, false, err
+	}
+	if err := socialError("follows", res.apiError); err != nil {
+		return nil, false, err
+	}
+	rows := res.Follow
+	if len(rows) == 0 {
+		rows = res.Data
+	}
+	return relationRows(rows), (res.More || res.HasMore) && len(rows) > 0, nil
+}
+
+// UserFolloweds returns uid's followers from before a time in Unix
+// milliseconds (0 or -1 for the latest), with the cursor to continue from.
+func UserFolloweds(uid int64, limit int, before int64) (people []UserRelation, last int64, more bool, err error) {
+	var res struct {
+		apiError
+		Followeds []json.RawMessage `json:"followeds"`
+		Data      []json.RawMessage `json:"data"`
+		More      bool              `json:"more"`
+		HasMore   bool              `json:"hasMore"`
+		LastTime  int64             `json:"lasttime"`
+	}
+	if before == 0 {
+		before = -1
+	}
+	data := map[string]any{"limit": limit, "lasttime": before, "total": "true"}
+	path := "/api/user/getfolloweds/" + strconv.FormatInt(uid, 10)
+	if err := weapiPost(path, data, &res); err != nil {
+		return nil, 0, false, err
+	}
+	if err := socialError("followers", res.apiError); err != nil {
+		return nil, 0, false, err
+	}
+	rows := res.Followeds
+	if len(rows) == 0 {
+		rows = res.Data
+	}
+	people = relationRows(rows)
+	last = res.LastTime
+	for _, u := range people {
+		if u.Time != 0 {
+			last = u.Time
+		}
+	}
+	return people, last, (res.More || res.HasMore) && len(rows) > 0, nil
+}
+
+// FollowUser follows uid for the listener, or unfollows them.
+func FollowUser(uid int64, follow bool) error {
+	action := "delfollow"
+	if follow {
+		action = "follow"
+	}
+	path := "/api/user/" + action + "/" + strconv.FormatInt(uid, 10)
+	var res apiError
+	if err := weapiPost(path, map[string]any{}, &res); err != nil {
+		return err
+	}
+	return socialError(action, res)
+}
+
+// ResourceLike likes a resource thread, or unlikes it. Events use their
+// complete thread ID, as NetEase's own resource-like request does.
+func ResourceLike(thread string, like bool) error {
+	action := "unlike"
+	if like {
+		action = "like"
+	}
+	path := "/api/resource/" + action
+	var res apiError
+	if err := weapiPost(path, map[string]any{"threadId": thread}, &res); err != nil {
+		return err
+	}
+	return socialError("resource "+action, res)
+}
