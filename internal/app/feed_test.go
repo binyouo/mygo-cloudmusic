@@ -194,3 +194,18 @@ func TestEventCommentsPhoneSheet(t *testing.T) {
 		t.Fatalf("closing the sheet changed comments %d or route %+v", a.eventCommentOpen, a.route)
 	}
 }
+
+// A comment that lands in an event's discussion also moves the count in
+// the post's action row.
+func TestEventCommentSentCountsInFeed(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.feedEvents = []netease.Event{{ID: 9, ThreadID: "A_EV_2_2_9"}}
+	a.feedEvents[0].Info.CommentCount = 1
+	cs := a.eventComments(&a.feedEvents[0])
+	cs.draft, cs.sending = "同感", true
+	a.commentSent(cs, &netease.Comment{ID: 4, Content: "同感"}, nil)
+	if a.feedEvents[0].Info.CommentCount != 2 || cs.total != 1 || cs.draft != "" || cs.sending {
+		t.Fatalf("sent comment left count %d total %d draft %q sending %v", a.feedEvents[0].Info.CommentCount, cs.total, cs.draft, cs.sending)
+	}
+}

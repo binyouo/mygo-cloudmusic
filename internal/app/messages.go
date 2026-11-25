@@ -18,6 +18,7 @@ var (
 	msgHistory       = netease.MessageHistory
 	msgSend          = netease.SendMessage
 	messageCounts    = netease.MessageCounts
+	programRadio     = netease.ProgramRadio
 )
 
 // msgPageSize is how many conversations or messages a page asks for.
@@ -549,6 +550,7 @@ func (a *app) messageBadge() int {
 // or changing accounts does.
 func (a *app) clearSocial() {
 	a.clearMessages()
+	a.inboxScroll = ui.ScrollState{}
 	a.notices = nil
 	a.relations = nil
 	a.eventLikePending = nil

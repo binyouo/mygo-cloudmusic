@@ -67,6 +67,9 @@ func (a *app) inboxPage(c *ui.Context) {
 	top, bottom := a.insets(c)
 	pad := a.pagePadding()
 	scroll := a.ps()
+	if !a.phone {
+		scroll = &a.inboxScroll
+	}
 	a.underTop = scroll.Y > 0
 	switch {
 	case a.msgPage.err != "" && !a.msgPage.loaded:
@@ -271,10 +274,10 @@ func (a *app) openNotification(n *netease.Notification) {
 		a.open(route{page: pagePlaylist, id: n.PlaylistID})
 	case n.ArtistID != 0:
 		a.open(route{page: pageArtist, id: n.ArtistID})
-	case n.ProgramID != 0:
-		a.open(route{page: pagePodcast, id: n.ProgramID})
 	case n.RadioID != 0:
 		a.open(route{page: pagePodcast, id: n.RadioID})
+	case n.ProgramID != 0:
+		a.openProgramNotification(n.ProgramID)
 	case n.EventID != 0:
 		a.open(route{page: pageFeed})
 	case n.SongID != 0:
@@ -286,6 +289,22 @@ func (a *app) openNotification(n *netease.Notification) {
 	case n.User.UserID != 0:
 		a.open(route{page: pageUser, id: n.User.UserID})
 	}
+}
+
+// openProgramNotification resolves the podcast a program episode belongs
+// to, then opens that podcast. A notification names the episode, while the
+// app's podcast pages are keyed by their radio.
+func (a *app) openProgramNotification(id int64) {
+	go func() {
+		radio, err := programRadio(id)
+		a.post(func() {
+			if err != nil || radio == 0 {
+				a.toast = "无法打开节目"
+				return
+			}
+			a.open(route{page: pagePodcast, id: radio})
+		})
+	}()
 }
 
 // conversationRow is one inbox row, as NetEase's own app draws it.

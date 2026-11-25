@@ -22,6 +22,11 @@ func TestNotificationDecode(t *testing.T) {
 		t.Fatalf("comment decoded as %+v", comment)
 	}
 
+	eventComment := decodeCommentNotification(json.RawMessage(`{"commentId":92,"time":1700000001000,"threadId":"A_EV_2_6559519868_32953014"}`))
+	if eventComment.EventID != 6559519868 {
+		t.Fatalf("event thread decoded as %+v", eventComment)
+	}
+
 	mention := decodeMentionNotification(json.RawMessage(`{
 		"id":12,"eventTime":1700000100000,
 		"user":{"userId":8,"nickname":"朋友","avatarUrl":"b"},
@@ -37,6 +42,14 @@ func TestNotificationDecode(t *testing.T) {
 	}`))
 	if notice.Kind != NoticeLike || notice.User.UserID != 9 || notice.SongID != 44 || notice.Text != "很赞同" || notice.Action != "赞了你的评论" {
 		t.Fatalf("notice decoded as %+v", notice)
+	}
+
+	playlistNotice := decodeSystemNotification(json.RawMessage(`{
+		"id":14,"time":1700000300000,
+		"notice":"{\"playlist\":{\"id\":153503871,\"name\":\"深夜歌单\"},\"type\":2,\"user\":{\"userId\":10,\"nickname\":\"收藏者\"},\"msg\":\"收藏了你的歌单\"}"
+	}`))
+	if playlistNotice.PlaylistID != 153503871 || playlistNotice.User.UserID != 10 || playlistNotice.Text == playlistNotice.Action {
+		t.Fatalf("playlist notice decoded as %+v", playlistNotice)
 	}
 }
 
@@ -109,8 +122,9 @@ func sealedData(t *testing.T, params string) map[string]any {
 	return out
 }
 
-// Follow pages decode the people in them and send the pagination cursor
-// each endpoint expects: offset for following, lasttime for followers.
+// Follow pages decode the people in them and send the pagination offset
+// each endpoint expects. The followers endpoint answers only at its
+// query-addressed path; putting the user ID in the path returns 301.
 func TestUserRelationPages(t *testing.T) {
 	old := httpClient
 	defer func() { httpClient = old }()
@@ -118,18 +132,24 @@ func TestUserRelationPages(t *testing.T) {
 	defer func() { weapiSecret = oldSecret }()
 	weapiSecret = func() string { return "abcdefghijklmnop" }
 	type call struct {
-		path string
-		data map[string]any
+		method string
+		path   string
+		query  url.Values
+		data   map[string]any
 	}
 	calls := make(chan call, 2)
 	httpClient = &http.Client{Jar: sessionJar(nil), Transport: weapiTransport(func(r *http.Request) (*http.Response, error) {
-		b, _ := io.ReadAll(r.Body)
-		form, _ := url.ParseQuery(string(b))
-		calls <- call{r.URL.Path, sealedData(t, form.Get("params"))}
+		made := call{method: r.Method, path: r.URL.Path, query: r.URL.Query()}
 		body := `{"code":200,"follow":[],"more":false}`
-		if r.URL.Path == "/weapi/user/getfolloweds/42" {
-			body = `{"code":200,"followeds":[{"userId":8,"nickname":"粉丝","avatarUrl":"a","signature":"签名","mutual":true,"followed":true,"time":99}],"lasttime":99,"more":true}`
+		if r.URL.Path == "/api/user/getfolloweds" {
+			made.query = r.URL.Query()
+			body = `{"code":200,"followeds":[{"userId":8,"nickname":"粉丝","avatarUrl":"a","signature":"签名","mutual":true,"followed":true,"time":99}],"more":true}`
+		} else {
+			b, _ := io.ReadAll(r.Body)
+			form, _ := url.ParseQuery(string(b))
+			made.data = sealedData(t, form.Get("params"))
 		}
+		calls <- made
 		return &http.Response{StatusCode: 200, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}
 
@@ -139,14 +159,15 @@ func TestUserRelationPages(t *testing.T) {
 	if got := <-calls; got.path != "/weapi/user/getfollows/42" || got.data["offset"] != float64(60) {
 		t.Fatalf("follows request %+v", got)
 	}
-	people, last, more, err := UserFolloweds(42, 30, 1234)
-	if err != nil || !more || last != 99 || len(people) != 1 {
-		t.Fatalf("followeds %v %+v %d %v", people, more, last, err)
+	people, more, err := UserFolloweds(42, 30, 60)
+	if err != nil || !more || len(people) != 1 {
+		t.Fatalf("followeds %v %+v %v", people, more, err)
 	}
 	if people[0].UserID != 8 || !people[0].Mutual || !people[0].Followed || people[0].Time != 99 {
 		t.Fatalf("person %+v", people[0])
 	}
-	if got := <-calls; got.path != "/weapi/user/getfolloweds/42" || got.data["lasttime"] != float64(1234) {
+	got := <-calls
+	if got.method != "GET" || got.path != "/api/user/getfolloweds" || got.query.Get("userId") != "42" || got.query.Get("offset") != "60" {
 		t.Fatalf("followeds request %+v", got)
 	}
 }

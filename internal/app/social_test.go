@@ -16,8 +16,8 @@ func TestUserRelationPages(t *testing.T) {
 	userFollows = func(uid int64, limit, offset int) ([]netease.UserRelation, bool, error) {
 		return nil, false, nil
 	}
-	userFolloweds = func(uid int64, limit int, before int64) ([]netease.UserRelation, int64, bool, error) {
-		return nil, 0, false, nil
+	userFolloweds = func(uid int64, limit, offset int) ([]netease.UserRelation, bool, error) {
+		return nil, false, nil
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()

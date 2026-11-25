@@ -36,12 +36,11 @@ type relationKey struct {
 	kind relationKind
 }
 
-// relationData is one list's people, cursor and rows whose follow write
-// is in flight.
+// relationData is one list's people and rows whose follow write is in
+// flight.
 type relationData struct {
 	items         []netease.UserRelation
 	page          paged
-	before        int64
 	pending       map[int64]bool
 	pendingMutual map[int64]bool
 	scroll        ui.ScrollState
@@ -65,26 +64,26 @@ func (a *app) relationState(key relationKey) *relationData {
 	return st
 }
 
-// loadRelations loads a relation list's first page, or its next one:
-// following paginates by offset, followers by the time of its oldest row.
+// loadRelations loads a relation list's first page, or its next one. Both
+// relation endpoints paginate by offset; a follower row's time is metadata,
+// not a cursor.
 func (a *app) loadRelations(key relationKey, more bool) {
 	st := a.relationState(key)
 	if st.page.loading || st.page.loaded && more && !st.page.more {
 		return
 	}
 	st.page.loading, st.page.err = true, ""
-	before, offset := st.before, len(st.items)
+	offset := len(st.items)
 	if !st.page.loaded || !more {
-		before, offset = -1, 0
+		offset = 0
 	}
 	revision := a.accountRevision
 	go func() {
 		var people []netease.UserRelation
-		var last int64
 		var hasMore bool
 		var err error
 		if key.kind == relationFollowers {
-			people, last, hasMore, err = userFolloweds(key.uid, msgPageSize, before)
+			people, hasMore, err = userFolloweds(key.uid, msgPageSize, offset)
 		} else {
 			people, hasMore, err = userFollows(key.uid, msgPageSize, offset)
 		}
@@ -112,11 +111,6 @@ func (a *app) loadRelations(key relationKey, more bool) {
 				st.items = append([]netease.UserRelation(nil), people...)
 			}
 			st.page.loaded, st.page.more = true, hasMore && len(people) > 0
-			if last != 0 {
-				st.before = last
-			} else if len(st.items) > 0 {
-				st.before = st.items[len(st.items)-1].Time
-			}
 		})
 	}()
 }
@@ -279,6 +273,26 @@ func (a *app) finishEventLike(id int64, before bool, beforeCount int, err error)
 	}
 	a.setEventLiked(id, before, beforeCount)
 	a.toast = "操作失败，请稍后再试"
+}
+
+// noteEventCommentSent counts a comment that landed in the event's own
+// action row, not just in the discussion state.
+func (a *app) noteEventCommentSent(cs *commentState) {
+	if a.eventCommentStates[cs.track] != cs {
+		return
+	}
+	for i := range a.feedEvents {
+		if a.feedEvents[i].ID == cs.track {
+			a.feedEvents[i].Info.CommentCount++
+		}
+	}
+	for _, d := range a.artists {
+		for i := range d.events {
+			if d.events[i].ID == cs.track {
+				d.events[i].Info.CommentCount++
+			}
+		}
+	}
 }
 
 // setEventLiked applies an event's heart and count to every loaded copy.

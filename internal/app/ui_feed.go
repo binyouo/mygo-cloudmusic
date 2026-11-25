@@ -26,9 +26,13 @@ func (a *app) loadFeed(more bool) {
 	if !a.feedPage.loaded {
 		before = -1
 	}
+	revision := a.accountRevision
 	go func() {
 		events, last, m, err := followFeed(feedPageSize, before)
 		a.post(func() {
+			if revision != a.accountRevision {
+				return
+			}
 			a.feedPage.loading = false
 			if err != nil {
 				a.feedPage.err = "动态加载失败"

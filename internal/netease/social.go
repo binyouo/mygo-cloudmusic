@@ -3,6 +3,7 @@ package netease
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -135,6 +136,11 @@ func applyThread(n *Notification, thread string) {
 		return
 	}
 	id := number(parts[len(parts)-1])
+	if strings.HasPrefix(thread, "A_EV_2_") && len(parts) > 3 {
+		// Event threads name both the event and its author:
+		// A_EV_2_<event>_<author>.
+		id = number(parts[3])
+	}
 	switch {
 	case strings.HasPrefix(thread, "R_SO_4_"):
 		n.SongID = id
@@ -178,8 +184,12 @@ func applyResource(n *Notification, typ, id int64) {
 }
 
 func applyContent(n *Notification, ct MessageContent) {
-	n.Content = ct
-	if n.Text == "" {
+	if n.Content.Text == "" && !n.Content.HasCard() {
+		n.Content = ct
+	} else {
+		n.Content.merge(ct)
+	}
+	if n.Text == "" && ct.Text != n.Action {
 		n.Text = ct.Text
 	}
 	for _, pair := range []struct {
@@ -221,6 +231,10 @@ func finishNotification(n *Notification, m map[string]any) {
 			applyContent(n, decodeMessage(s))
 		}
 	}
+	// A decoded notice is itself a loosely typed card: its playlist,
+	// album, song or program object sits beside the action rather than in
+	// another JSON string.
+	applyContent(n, decodeMap(m, 0))
 }
 
 // decodeCommentNotification reads one row of the account's comment
@@ -292,6 +306,9 @@ func decodeSystemNotification(raw json.RawMessage) Notification {
 		n.Kind = NoticeFollow
 	}
 	finishNotification(&n, m)
+	if n.Text == n.Action {
+		n.Text = ""
+	}
 	return n
 }
 
@@ -462,7 +479,7 @@ func UserFollows(uid int64, limit, offset int) (people []UserRelation, more bool
 		More    bool              `json:"more"`
 		HasMore bool              `json:"hasMore"`
 	}
-	data := map[string]any{"limit": limit, "offset": offset, "total": "true"}
+	data := map[string]any{"limit": limit, "offset": offset, "order": true}
 	path := "/api/user/getfollows/" + strconv.FormatInt(uid, 10)
 	if err := weapiPost(path, data, &res); err != nil {
 		return nil, false, err
@@ -477,40 +494,34 @@ func UserFollows(uid int64, limit, offset int) (people []UserRelation, more bool
 	return relationRows(rows), (res.More || res.HasMore) && len(rows) > 0, nil
 }
 
-// UserFolloweds returns uid's followers from before a time in Unix
-// milliseconds (0 or -1 for the latest), with the cursor to continue from.
-func UserFolloweds(uid int64, limit int, before int64) (people []UserRelation, last int64, more bool, err error) {
+// UserFolloweds returns uid's followers, paginated by offset. Unlike the
+// following list, this endpoint answers only at its query-addressed path;
+// the userId in the path returns NetEase's 301 system error.
+func UserFolloweds(uid int64, limit, offset int) (people []UserRelation, more bool, err error) {
 	var res struct {
 		apiError
 		Followeds []json.RawMessage `json:"followeds"`
 		Data      []json.RawMessage `json:"data"`
 		More      bool              `json:"more"`
 		HasMore   bool              `json:"hasMore"`
-		LastTime  int64             `json:"lasttime"`
 	}
-	if before == 0 {
-		before = -1
+	q := url.Values{
+		"userId":    {strconv.FormatInt(uid, 10)},
+		"limit":     {strconv.Itoa(limit)},
+		"offset":    {strconv.Itoa(offset)},
+		"getcounts": {"true"},
 	}
-	data := map[string]any{"limit": limit, "lasttime": before, "total": "true"}
-	path := "/api/user/getfolloweds/" + strconv.FormatInt(uid, 10)
-	if err := weapiPost(path, data, &res); err != nil {
-		return nil, 0, false, err
+	if err := get("/api/user/getfolloweds", q, &res); err != nil {
+		return nil, false, err
 	}
 	if err := socialError("followers", res.apiError); err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	rows := res.Followeds
 	if len(rows) == 0 {
 		rows = res.Data
 	}
-	people = relationRows(rows)
-	last = res.LastTime
-	for _, u := range people {
-		if u.Time != 0 {
-			last = u.Time
-		}
-	}
-	return people, last, (res.More || res.HasMore) && len(rows) > 0, nil
+	return relationRows(rows), (res.More || res.HasMore) && len(rows) > 0, nil
 }
 
 // FollowUser follows uid for the listener, or unfollows them.

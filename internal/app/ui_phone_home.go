@@ -53,8 +53,8 @@ func (a *app) phoneHome(c *ui.Context) {
 }
 
 // phoneAccountButton is the avatar that opens the account drawer, a red
-// dot on it when private mail waits. It leads the home bar, and stands in
-// for the back button of the other tabs' roots.
+// dot on it when message-center mail waits. It leads the home bar, and
+// stands in for the back button of the other tabs' roots.
 func (a *app) phoneAccountButton(c *ui.Context) {
 	p := a.pal
 	const surfaceHeight = 38
@@ -68,9 +68,9 @@ func (a *app) phoneAccountButton(c *ui.Context) {
 				ui.Icon(c, iconUser).Size(18, 18).TextColor(p.muted)
 			}
 		})
-		if a.msgBadge() > 0 {
+		if a.messageBadge() > 0 {
 			ui.Box(c.Key("mail-dot")).Size(11, 11).Radius(6).Absolute().Top(1).Right(1).
-				Background(ui.RGB(250, 80, 78)).Border(2, p.bg)
+				Background(ui.RGB(250, 80, 78)).Border(2, p.bg).Label("有未读消息")
 		}
 	})
 	account.OnClick(func() {

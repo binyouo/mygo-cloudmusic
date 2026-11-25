@@ -101,6 +101,26 @@ func HotPodcasts(limit, offset int) ([]Podcast, bool, error) {
 	return res.Podcasts, res.HasMore, err
 }
 
+// ProgramRadio returns the podcast a program episode belongs to.
+func ProgramRadio(id int64) (int64, error) {
+	var res struct {
+		apiError
+		Program struct {
+			Radio struct {
+				ID int64 `json:"id"`
+			} `json:"radio"`
+		} `json:"program"`
+	}
+	q := url.Values{"id": {strconv.FormatInt(id, 10)}}
+	if err := get("/api/dj/program/detail", q, &res); err != nil {
+		return 0, err
+	}
+	if res.Code != 200 {
+		return 0, fmt.Errorf("netease: program detail: code %d %s %s", res.Code, res.Message, res.Msg)
+	}
+	return res.Program.Radio.ID, nil
+}
+
 func programThread(id int64) string { return "A_DJ_1_" + strconv.FormatInt(id, 10) }
 
 // LikeProgram likes an episode for the listener, or unlikes it.

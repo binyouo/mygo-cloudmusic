@@ -206,14 +206,15 @@ type app struct {
 	// 私信: the inbox's conversations, each open thread's slice of it,
 	// the badge's poll and the composer's field. The other message-center
 	// categories live in notices by their section.
-	msgConvs      []netease.Conversation
-	msgThreads    map[int64]*msgThread
-	msgPage       paged
-	msgTimer      *time.Timer
-	msgBox        ui.Handle
-	msgCounts     netease.MessageCount
-	countsLoaded  bool
-	countsLoading bool
+	msgConvs           []netease.Conversation
+	msgThreads         map[int64]*msgThread
+	msgPage            paged
+	msgTimer           *time.Timer
+	msgBox             ui.Handle
+	msgCounts          netease.MessageCount
+	countsLoaded       bool
+	countsLoading      bool
+	inboxScroll        ui.ScrollState
 	notices            map[messageSection]*noticeState
 	relations          map[relationKey]*relationData
 	eventLikePending   map[int64]bool

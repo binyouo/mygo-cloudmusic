@@ -411,6 +411,7 @@ func (a *app) commentSent(cs *commentState, cm *netease.Comment, err error) {
 		return
 	}
 	cs.draft, cs.replyID, cs.replyTo, cs.sendErr = "", 0, "", ""
+	a.noteEventCommentSent(cs)
 	if cm != nil && cm.ID != 0 {
 		cs.latest = append([]netease.Comment{*cm}, cs.latest...)
 		cs.total++

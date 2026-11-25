@@ -2,7 +2,9 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -342,5 +344,61 @@ func TestMessageEntriesUseMessageCenterName(t *testing.T) {
 	tapPhone(t, tt, "消息")
 	if a.route != (route{page: pageMessages}) {
 		t.Fatalf("phone entry opened %+v", a.route)
+	}
+}
+
+// Switching message-center categories on the desktop keeps the inbox's
+// scroll place, as it already does for each notification category.
+func TestMessageCenterKeepsInboxScroll(t *testing.T) {
+	defer stubMessages(nil)()
+	old := commentNotifications
+	defer func() { commentNotifications = old }()
+	commentNotifications = func(uid int64, limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		return nil, 0, false, nil
+	}
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgPage.loaded = true
+	for i := range 60 {
+		a.msgConvs = append(a.msgConvs, netease.Conversation{Peer: netease.User{UserID: int64(i + 2), Nickname: fmt.Sprintf("乐迷 %d", i)}, LastTime: 1})
+	}
+	st := a.noticeStateFor(messageComments)
+	st.page.loaded = true
+	a.open(route{page: pageMessages})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	tt.Scroll(500, 420, 0, 1200)
+	tt.Advance(time.Second)
+	tt.Frame()
+	scrolled := a.inboxScroll.Y
+	if scrolled == 0 {
+		t.Fatal("the inbox did not scroll")
+	}
+	// The tabs themselves have scrolled away with the long inbox; switching
+	// them is what must not lose the inbox's place.
+	a.show(route{page: pageMessages, section: messageComments})
+	tt.Frame()
+	a.show(route{page: pageMessages})
+	tt.Frame()
+	if math.Abs(float64(a.inboxScroll.Y-scrolled)) > 5 {
+		t.Fatalf("inbox scroll %v, want about %v", a.inboxScroll.Y, scrolled)
+	}
+}
+
+// The phone avatar's red dot means the whole message center, not private
+// mail alone, matching the badge in the drawer it opens.
+func TestPhoneAccountDotIncludesNotices(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.phone = true
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	st := a.noticeStateFor(messageComments)
+	st.page.loaded = true
+	st.items = []netease.Notification{{ID: 1, Time: 100}}
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+	if _, ok := tt.Find("有未读消息"); !ok {
+		t.Fatal("a comment notification did not put the dot on the account avatar")
 	}
 }
