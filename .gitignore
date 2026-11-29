@@ -5,3 +5,6 @@
 mygo_windows_*.syso
 /netease-music-mygo
 /node_modules/
+/AGENTS.md
+/docs/ryugi/
+/.ryugi/
