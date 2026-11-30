@@ -81,8 +81,12 @@ func TestPhoneRecentPlaysResumeThroughMiniPlayer(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 	hint := heardAt(plays[0], now)
+	// The resting pages draw no status line now that the island only
+	// comes out for moments; Now Playing carries the picked-up hint.
+	tapPhone(t, tt, "打开正在播放")
+	tt.Frame()
 	if !tt.HasText(hint) {
-		t.Fatal("the mini player did not identify the listening being resumed")
+		t.Fatal("Now Playing did not identify the listening being resumed")
 	}
 	tapPhone(t, tt, "播放/暂停")
 	tt.Frame()

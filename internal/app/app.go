@@ -33,13 +33,17 @@ const (
 	pageSettings
 	pageFeed
 	pageMessages
-	pageChat
+	pageRelations
 )
 
 type route struct {
 	page pageKind
 	// id is the playlist, artist, album, user or podcast the page shows.
 	id int64
+	// section is a page's subsection: zero is each page's own default.
+	section messageSection
+	// relation is which list a relations page shows: zero is following.
+	relation relationKind
 	// query and kind are what a search page searched for.
 	query string
 	kind  netease.SearchType
@@ -83,16 +87,22 @@ type app struct {
 	phoneCoverThumbnail   bool
 	phoneContentIn        bool // the content's entrance pose has been let go
 	phoneControlsIn       bool // the controls' later entrance has been let go
+	phoneStaged           bool // the player opened by a tap: its inside shows in stages
+	phonePullOpen         bool // the player opened by a pull: its inside rides the spring home
+	phoneClosingRides     bool // its closing pull still rides the morph's spring
 	phoneClosing          bool
-	phonePaneAnim         bool      // a pane or details swap asked for an entrance
-	phoneOpening          bool      // first build of the full-screen player
-	phonePlayerMoving     bool      // the full-screen player is moving
-	phoneShown            bool      // nowPlaying was open last build
-	phoneMarqueeTitle     string    // the mini title the marquee clock belongs to
-	phoneMarqueeAt        time.Time // when that title started its scroll clock
-	phoneNavDir           int       // 1 push, -1 button pop, 0 tab change or completed swipe
+	phonePaneAnim         bool           // a pane or details swap asked for an entrance
+	phoneOpening          bool           // first build of the full-screen player
+	phonePlayerMoving     bool           // the full-screen player is moving
+	phoneShown            bool           // nowPlaying was open last build
+	phoneMarqueeTitle     string         // the mini title the marquee clock belongs to
+	phoneMarqueeAt        time.Time      // when that title started its scroll clock
+	phoneMarqueeLayout    *ui.TextLayout // that title's shaped text, shaped once per title
+	phoneNavDir           int            // the next show's direction: 1 push, -1 button pop, 0 replacement
+	phoneNavMotion        int            // the direction of the page phoneNavFor entered with
+	phoneNavFor           phonePageKey   // the page that direction belongs to, not later replacements
 	phoneEdge             ui.Point
-	phoneScrolls          map[phonePageKey]*phonePageScroll
+	phoneScrolls          map[phoneScrollKey]*phonePageScroll
 	phonePreviewScroll    *phonePageScroll // the previous page while it builds under an edge swipe
 	phoneIslandOpen       bool
 	phoneIslandScrub      scrubState
@@ -115,6 +125,10 @@ type app struct {
 	phoneSearchPopupQuery string     // the query the popup last opened for; new text reopens it
 	phonePlaylistSearch   bool
 	phonePlaylistEditing  bool
+	// phoneDrawer is the avatar's side panel, sliding in from the left as
+	// NetEase's menu does.
+	phoneDrawer bool
+	drawerDrag  phoneSheetDrag
 
 	route   route
 	history []route
@@ -127,6 +141,7 @@ type app struct {
 	accountRestoreInFlight bool
 	mine, saved            []netease.Playlist // the listener's playlists: made, and saved
 	savingPl               map[int64]bool     // the playlists whose saving or its end is on its way
+	sorting                playlistSort       // the listener's playlist sort session
 	recPlaylists           []netease.Playlist // the day's playlists picked for the listener
 	login                  loginState
 	accountOpen            bool         // the dropdown of the account row shows
@@ -195,9 +210,26 @@ type app struct {
 	feedPage   paged
 	feedBefore int64
 
-	msgs    convsState             // the listener's private-message threads
-	chats   map[int64]*chatState   // each thread's messages, by the other end's ID
-	chatBox ui.Handle              // the chat's field, which Space must not pause for
+	// 私信: the inbox's conversations, each open thread's slice of it,
+	// the badge's poll and the composer's field. The other message-center
+	// categories live in notices by their section.
+	msgConvs           []netease.Conversation
+	msgThreads         map[int64]*msgThread
+	msgPage            paged
+	msgFresh           time.Time // when the inbox last answered
+	msgTimer           *time.Timer
+	msgBox             ui.Handle
+	msgCounts          netease.MessageCount
+	countsLoaded       bool
+	countsLoading      bool
+	msgCleaning        bool
+	msgCleanupTimes    map[int64]int64
+	inboxScroll        ui.ScrollState
+	notices            map[messageSection]*noticeState
+	relations          map[relationKey]*relationData
+	eventLikePending   map[int64]bool
+	eventCommentStates map[int64]*commentState
+	eventCommentOpen   int64
 
 	nowPlaying            bool
 	npOpen                bool    // Now Playing as it last showed: open or not
@@ -368,7 +400,6 @@ func Run() error {
 		podcasts:       map[int64]*podcastData{},
 		podcastTab:     &podcastTab{},
 		searches:       map[route]*searchData{},
-		chats:          map[int64]*chatState{},
 		lyricPaneState: lyricPaneState{lyricAt: -1},
 		queueAt:        -1,
 		cacheUsed:      -1,
@@ -456,6 +487,7 @@ func Run() error {
 		a.win = mygo.NewWindow(window)
 		a.loadLocalLibrary()
 		a.boot()
+		a.watchMessages()
 		if a.phone {
 			// Start compiling before the first visit to the landscape player.
 			go fogShader()
@@ -499,6 +531,7 @@ func Run() error {
 			a.restoreAccount()
 			a.freshenHome()
 			a.refreshLikedSongs()
+			a.refreshMessages()
 		})
 		a.applyTray()
 		a.syncMenuBar()
@@ -536,6 +569,9 @@ func Run() error {
 		e.PreventDefault()
 		if a.likeSync.verify != nil {
 			a.likeSync.verify.Stop()
+		}
+		if a.msgTimer != nil {
+			a.msgTimer.Stop()
 		}
 		a.stopWallpaper()
 		a.unregisterPlaybackShortcuts()

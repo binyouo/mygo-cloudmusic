@@ -35,6 +35,10 @@ type valueDrag struct {
 	// count is how many things the value stands for, as rows dragged
 	// (countedDrag), for the badge beside the pointer.
 	count int
+	// scroll is the scroll container the source is in, which keeps
+	// scrolling while the pointer is over what covers its edge, as a
+	// phone's dock over a list.
+	scroll uint64
 }
 
 // Drag makes the element the source of value, dragged within the window
@@ -166,7 +170,7 @@ func (rt *engine) dragMove(x, y float32) {
 		if value == nil && s.dataSource == nil {
 			return
 		}
-		d = &valueDrag{src: s.id, value: value, offX: s.pressX, offY: s.pressY, count: count}
+		d = &valueDrag{src: s.id, value: value, offX: s.pressX, offY: s.pressY, count: count, scroll: rt.scrollAncestor(s)}
 		rt.drag = d
 		if src := s.dataSource; src != nil {
 			d.native = true
@@ -315,6 +319,8 @@ func (rt *engine) dragCancel() bool {
 
 // dragScroll scrolls the scroll container under the pointer while a value
 // or native transfer is dragged near one of its edges, faster nearer to it.
+// A value dragged from a list keeps that list scrolling when the pointer
+// passes over what covers its edge, as a floating bar or a phone's dock.
 func (rt *engine) dragScroll() {
 	d := rt.drag
 	// A native source may still be alive after leaving this window. Only
@@ -328,23 +334,49 @@ func (rt *engine) dragScroll() {
 		if s == nil || s.flags&flagScrollY == 0 {
 			continue
 		}
-		var dy float32
-		_, y := s.local(rt.pointerX, rt.pointerY)
-		switch top, bottom := y, s.h-y; {
-		case top < edge:
-			dy = -(edge - top) / 2
-		case bottom < edge:
-			dy = (edge - bottom) / 2
-		}
-		if dy != 0 && scrollBy(s, 0, dy) {
-			rt.animating = true
-			// The element under the pointer changes as the content moves.
-			if d != nil && !d.native && !d.canceled {
-				d.over = rt.valueTarget(rt.pointerX, rt.pointerY, d.value)
-			}
-		}
+		rt.dragScrollInto(s, d, edge)
 		return
 	}
+	if d != nil && !d.native && !d.canceled && d.scroll != 0 {
+		if s := rt.states[d.scroll]; s != nil && s.flags&flagScrollY != 0 {
+			rt.dragScrollInto(s, d, edge)
+		}
+	}
+}
+
+// dragScrollInto scrolls s while the pointer is near its top or bottom edge.
+func (rt *engine) dragScrollInto(s *state, d *valueDrag, edge float32) {
+	var dy float32
+	_, y := s.local(rt.pointerX, rt.pointerY)
+	switch top, bottom := y, s.h-y; {
+	case top < edge:
+		dy = -(edge - top) / 2
+	case bottom < edge:
+		dy = (edge - bottom) / 2
+	}
+	if dy != 0 && scrollBy(s, 0, dy) {
+		rt.animating = true
+		// The element under the pointer changes as the content moves.
+		if d != nil && !d.native && !d.canceled {
+			d.over = rt.valueTarget(rt.pointerX, rt.pointerY, d.value)
+		}
+	}
+}
+
+// scrollAncestor returns the scroll container around s that scrolls
+// vertically and has room to, or 0.
+func (rt *engine) scrollAncestor(s *state) uint64 {
+	for p := s.parent; p != 0; {
+		ps := rt.states[p]
+		if ps == nil {
+			return 0
+		}
+		if ps.flags&flagScrollY != 0 && ps.contentH > float64(ps.h) {
+			return p
+		}
+		p = ps.parent
+	}
+	return 0
 }
 
 // paintDrag paints a copy of the element dragging its value under the

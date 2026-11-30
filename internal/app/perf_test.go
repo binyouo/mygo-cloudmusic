@@ -139,6 +139,40 @@ func TestAlbumCommentsFrameBudget(t *testing.T) {
 	}
 }
 
+// Loaded social lists stay idle once shown: their avatars and rows must
+// not keep the window redrawing while nothing moves.
+func TestSocialListFrameBudget(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgPage.loaded = true
+	a.msgConvs = []netease.Conversation{{Peer: netease.User{UserID: 7, Nickname: "薛之谦"}, LastTime: 1}}
+	st := a.noticeStateFor(messageComments)
+	st.page.loaded = true
+	st.items = []netease.Notification{{ID: 1, Time: 1, User: netease.User{UserID: 8, Nickname: "乐迷"}, Text: "好听"}}
+	rel := a.relationState(relationKey{uid: 1, kind: relationFollowing})
+	rel.page.loaded = true
+	rel.items = []netease.UserRelation{{User: netease.User{UserID: 8, Nickname: "乐迷"}}}
+	a.feedPage.loaded = true
+	a.feedEvents = []netease.Event{{ID: 9, ThreadID: "A_EV_2_2_9", Time: 1, User: netease.User{UserID: 8, Nickname: "乐迷"}}}
+	for _, r := range []route{
+		{page: pageMessages},
+		{page: pageMessages, section: messageComments},
+		{page: pageRelations, id: 1, relation: relationFollowing},
+		{page: pageFeed},
+	} {
+		a.route = r
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if tt.FramePending() {
+			t.Fatalf("%+v keeps requesting frames", r)
+		}
+	}
+}
+
 // playingApp is an app playing a track with lyrics, at a position the test
 // sets with pl.Seek, and the number of times its view was built.
 func playingApp() (*app, *ui.Tester, *int) {

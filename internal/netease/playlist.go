@@ -62,6 +62,24 @@ func AddToPlaylist(pid int64, songs ...int64) error { return manipulate("add", p
 // RemoveFromPlaylist takes songs out of the listener's playlist pid.
 func RemoveFromPlaylist(pid int64, songs ...int64) error { return manipulate("del", pid, songs) }
 
+// UpdatePlaylistOrder replaces the order of the listener's playlist pid
+// with songs, every song ID in it.
+func UpdatePlaylistOrder(pid int64, songs ...int64) error {
+	var res struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	b, _ := json.Marshal(songs)
+	data := map[string]any{"op": "update", "pid": strconv.FormatInt(pid, 10), "trackIds": string(b)}
+	if err := eapiPost("/api/playlist/manipulate/tracks", data, &res); err != nil {
+		return err
+	}
+	if res.Code != 200 {
+		return fmt.Errorf("netease: reorder playlist songs: code %d %s", res.Code, res.Message)
+	}
+	return nil
+}
+
 func manipulate(op string, pid int64, songs []int64) error {
 	var res struct {
 		Code    int    `json:"code"`

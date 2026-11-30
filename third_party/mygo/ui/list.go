@@ -121,6 +121,11 @@ type ListState struct {
 	// number of rows for the end. Move them there: the list shows where
 	// they would go as they are dragged, and scrolls near its edges.
 	Reorder func(rows []int, to int)
+	// ReorderFrom, with Reorder, reports whether a press on row i may start
+	// a reorder drag: a row for which it says false scrolls as any row would
+	// and shows no drag, so an app can keep a list scrollable and let only a
+	// chosen row move.
+	ReorderFrom func(row int) bool
 	// DragRows, when set, lets the user drag rows out of the list, as
 	// Element.Drag drags a value: the rows chosen, when the row dragged is
 	// one, else that row, which the list passes in order, drag the value
@@ -884,10 +889,12 @@ func (f *listFrame) build(i int) *node {
 		}
 	}
 	if (s.Reorder != nil || s.DragRows != nil) && !f.isHeader(i) {
-		w.dragFrom(func() any { return f.dragValue(i) })
-		if w.Dragging() {
-			// Where the row was, as it moves with the pointer.
-			w.Opacity(0.4)
+		if s.Reorder == nil || s.ReorderFrom == nil || s.ReorderFrom(i) {
+			w.dragFrom(func() any { return f.dragValue(i) })
+			if w.Dragging() {
+				// Where the row was, as it moves with the pointer.
+				w.Opacity(0.4)
+			}
 		}
 	}
 	saved := c.row

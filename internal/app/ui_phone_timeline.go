@@ -66,7 +66,7 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 			a.seekFromScrubber(scrub.slider, true)
 		}
 
-		thickness := float32(4)
+		thickness := float32(3)
 		if scrub.held {
 			thickness = 9
 		}
@@ -103,14 +103,14 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 		if scrub.held {
 			at = secs(scrub.value)
 		}
-		ui.Row(c).Height(18).AlignItems(ui.Center).TextColor(white.Alpha(0.67)).Children(func() {
+		ui.Row(c).Height(26).AlignItems(ui.Center).TextColor(white.Alpha(0.67)).Children(func() {
 			ui.Row(c).Grow(1).Basis(0).Children(func() {
-				ui.Text(c, clock(at)).FontSize(11).FontFeatures("tnum")
+				ui.Text(c, clock(at)).FontSize(15).FontFeatures("tnum")
 			})
-			qualityBadge(c, a.pl.Stream())
+			qualityBadge(c, a.pl.Stream(), 1.25)
 			ui.Row(c).Grow(1).Basis(0).Justify(ui.End).Children(func() {
 				remaining := max(0, duration-at)
-				ui.Text(c, "−"+clock(remaining)).FontSize(11).FontFeatures("tnum")
+				ui.Text(c, "−"+clock(remaining)).FontSize(15).FontFeatures("tnum")
 			})
 		})
 		a.tickTimes(c)

@@ -263,6 +263,12 @@ func (a *app) albumComments(c *ui.Context, d *albumData) {
 }
 
 func (a *app) albumCommentList(c *ui.Context, cs *commentState) {
+	a.commentList(c, cs)
+}
+
+// commentList renders a thread's hot and latest rows, pagination, errors
+// and empty state for the shared composer underneath or above it.
+func (a *app) commentList(c *ui.Context, cs *commentState) {
 	p := a.pal
 	if len(cs.hot) > 0 {
 		commentHeading(c, "精彩评论", p.text)
@@ -301,7 +307,13 @@ func (a *app) albumCommentList(c *ui.Context, cs *commentState) {
 
 // albumCommentEditor keeps a draft with its album, including when sending fails.
 func (a *app) albumCommentEditor(c *ui.Context, d *albumData) {
-	cs, p := &d.comments, a.pal
+	a.commentEditor(c, &d.comments, "专辑评论", "说说你对这张专辑的感受…", "发表评论", func() { a.publishAlbumComment(d) })
+}
+
+// commentEditor is the composer shared by album and event discussions:
+// reply target, draft, phone input row and desktop send button included.
+func (a *app) commentEditor(c *ui.Context, cs *commentState, label, placeholder, sendLabel string, publish func()) {
+	p := a.pal
 	editor := ui.Column(c).Gap(10).Padding(12)
 	if a.phone {
 		editor.Gap(5).Padding(6, 2, 2, 2).Shrink(0).BorderWidth(1, 0, 0, 0).BorderColor(p.hairline)
@@ -334,42 +346,46 @@ func (a *app) albumCommentEditor(c *ui.Context, d *albumData) {
 		}
 		if a.phone {
 			ui.Row(c.Key("compose")).Gap(8).AlignItems(ui.Center).Children(func() {
-				albumCommentInput(c, cs).Label("专辑评论正文").MinHeight(46).Height(46).Grow(1).MinWidth(0)
-				a.albumCommentSend(c, d, "发送").MinHeight(44)
+				commentInput(c, cs, placeholder, label).Label(label + "正文").MinHeight(46).Height(46).Grow(1).MinWidth(0)
+				a.commentSend(c, cs, "发送", publish).MinHeight(44)
 			})
 			if cs.sendErr != "" {
 				ui.Text(c, cs.sendErr).FontSize(12).TextColor(p.muted)
 			}
 			return
 		}
-		albumCommentInput(c, cs).Height(88)
+		commentInput(c, cs, placeholder, label).Height(88)
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			if cs.sendErr != "" {
 				ui.Text(c, cs.sendErr).FontSize(12).TextColor(p.muted).Grow(1)
 			} else {
 				ui.Spacer(c)
 			}
-			a.albumCommentSend(c, d, "发表评论")
+			a.commentSend(c, cs, sendLabel, publish)
 		})
 	})
 }
 
-func albumCommentInput(c *ui.Context, cs *commentState) ui.Element {
+func commentInput(c *ui.Context, cs *commentState, placeholder, label string) ui.Element {
 	return ui.TextArea(c.Key("draft"), &cs.draft).Bind(&cs.editor).ReadOnly(cs.sending).
-		Placeholder("说说你对这张专辑的感受…").Label("专辑评论")
+		Placeholder(placeholder).Label(label)
 }
 
-func (a *app) albumCommentSend(c *ui.Context, d *albumData, label string) ui.Element {
-	cs := &d.comments
+func (a *app) commentSend(c *ui.Context, cs *commentState, label string, publish func()) ui.Element {
 	if cs.sending {
 		label = "正在发送…"
 	}
 	return a.settingButton(c, "send", label, cs.sending || cs.loading || strings.TrimSpace(cs.draft) == "").
-		OnClick(func() { a.publishAlbumComment(d) })
+		OnClick(publish)
 }
 
 func (a *app) publishAlbumComment(d *albumData) {
-	cs := &d.comments
+	a.publishComment(&d.comments)
+}
+
+// publishComment sends a discussion's draft, or its reply where one is
+// chosen. The state keeps both until commentSent knows whether it landed.
+func (a *app) publishComment(cs *commentState) {
 	if cs.sending || cs.loading || strings.TrimSpace(cs.draft) == "" {
 		return
 	}
@@ -382,17 +398,20 @@ func (a *app) publishAlbumComment(d *albumData) {
 	send := sendComment
 	go func() {
 		cm, err := send(thread, text, reply)
-		a.post(func() { a.albumCommentSent(cs, cm, err) })
+		a.post(func() { a.commentSent(cs, cm, err) })
 	}()
 }
 
-func (a *app) albumCommentSent(cs *commentState, cm *netease.Comment, err error) {
+// commentSent settles a sent comment: failure keeps the draft and reply
+// target for a retry, success prepends it or reloads when NetEase echoes no row.
+func (a *app) commentSent(cs *commentState, cm *netease.Comment, err error) {
 	cs.sending = false
 	if err != nil {
 		cs.sendErr = "发送失败，请稍后重试"
 		return
 	}
 	cs.draft, cs.replyID, cs.replyTo, cs.sendErr = "", 0, "", ""
+	a.noteEventCommentSent(cs)
 	if cm != nil && cm.ID != 0 {
 		cs.latest = append([]netease.Comment{*cm}, cs.latest...)
 		cs.total++
@@ -403,6 +422,11 @@ func (a *app) albumCommentSent(cs *commentState, cm *netease.Comment, err error)
 		a.loadComments(cs)
 	}
 	a.toast = "评论已提交"
+}
+
+// albumCommentSent is the established name of commentSent in the album tests.
+func (a *app) albumCommentSent(cs *commentState, cm *netease.Comment, err error) {
+	a.commentSent(cs, cm, err)
 }
 
 // albumGrid shows albums as cards, each opening its page.

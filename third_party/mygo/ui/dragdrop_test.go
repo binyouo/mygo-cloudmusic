@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -470,5 +471,76 @@ func TestDragTargetBuiltUnderPointer(t *testing.T) {
 	tt.Release(x, y)
 	if !slices.Equal(dropped, []string{"hello"}) {
 		t.Fatalf("dropped %q", dropped)
+	}
+}
+
+// ReorderFrom lets only the rows it names start a reorder drag; the others
+// scroll as usual, so a list can keep its ordinary gesture around one row.
+func TestListReorderFrom(t *testing.T) {
+	items := []string{"a", "b", "c", "d"}
+	var moves [][]int
+	s := ListState{
+		Reorder: func(rows []int, to int) {
+			moves = append(moves, append(slices.Clone(rows), to))
+		},
+		ReorderFrom: func(row int) bool { return row == 1 },
+	}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, len(items), func(i int) {
+			coreText(c, items[i]).Padding(8)
+		}).Grow(1)
+	}, 300, 400)
+	tt.Frame()
+	a, _ := tt.Find("a")
+	b, _ := tt.Find("b")
+	d, _ := tt.Find("d")
+	drag(tt, a.X, a.Y+a.H/2, d.X, d.Y+d.H)
+	if len(moves) != 0 {
+		t.Fatalf("a row ReorderFrom refuses dragged: %v", moves)
+	}
+	drag(tt, b.X, b.Y+b.H/2, d.X, d.Y+d.H)
+	if len(moves) != 1 || !slices.Equal(moves[0], []int{1, 4}) {
+		t.Fatalf("moves %v, want row b to the end", moves)
+	}
+}
+
+// A row dragged past a bar covering the list's foot keeps the list scrolling,
+// rather than losing the scroll container to the bar under the pointer.
+func TestListReorderScrollsUnderOverlay(t *testing.T) {
+	items := make([]string, 40)
+	for i := range items {
+		items[i] = fmt.Sprintf("row %d", i)
+	}
+	s := ListState{Reorder: func(rows []int, to int) {}}
+	var scrolled bool
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Fill().Children(func() {
+			coreList(c, &s, len(items), func(i int) {
+				coreText(c, items[i]).Padding(8)
+			}).Grow(1)
+			coreBox(c).Absolute().Left(0).Right(0).Bottom(0).Height(70).
+				Background(RGBA(0, 0, 0, 0.01)).ZIndex(10).Label("cover")
+		})
+	}, 300, 400)
+	tt.Frame()
+	first, _ := s.Visible()
+	row, ok := tt.Find(items[0])
+	if !ok {
+		t.Fatal("no first row")
+	}
+	tt.Press(row.X+row.W/2, row.Y+row.H/2)
+	tt.Move(row.X+row.W/2, row.Y+row.H/2+10)
+	tt.Move(row.X+row.W/2, 390)
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		next, _ := s.Visible()
+		if next > first {
+			scrolled = true
+			break
+		}
+	}
+	if !scrolled {
+		t.Fatalf("the list stayed at row %d under the overlay", first)
 	}
 }

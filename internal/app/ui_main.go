@@ -34,7 +34,7 @@ func (a *app) view(c *ui.Context) {
 		c.Root().Background(ui.Transparent)
 	}
 	root := ui.Box(c).Fill()
-	if !c.Focused(a.searchBox) && !c.Focused(a.playlistSearchBox) && !c.Focused(a.lyricBlurSwitch) && !c.Focused(a.coverTransitionSwitch) && !c.Focused(a.chatBox) {
+	if !c.Focused(a.searchBox) && !c.Focused(a.playlistSearchBox) && !c.Focused(a.lyricBlurSwitch) && !c.Focused(a.coverTransitionSwitch) && !c.Focused(a.msgBox) {
 		// Space plays and pauses wherever the focus is, as in Music. On
 		// the container around everything, it comes before a button the
 		// pointer focused, which would take Space as a click; on the
@@ -137,6 +137,8 @@ func (a *app) open(r route) {
 	if r == a.route {
 		if r.page == pagePlaylist && r.id == a.likedPlaylist() {
 			a.refreshLikedSongs()
+		} else if r.page == pageMessages && r.id == 0 {
+			a.refreshMessages()
 		}
 		return
 	}
@@ -150,6 +152,9 @@ func (a *app) open(r route) {
 
 // show shows the page of r.
 func (a *app) show(r route) {
+	if a.sorting.on && (r.page != pagePlaylist || r.id != a.sorting.pid) {
+		a.leaveSorting()
+	}
 	if a.phone && a.route != r {
 		a.phoneEdge = ui.Point{}
 		a.phoneTrackTarget = nil
@@ -172,6 +177,16 @@ func (a *app) show(r route) {
 		}
 	}
 	a.route = r
+	if a.phone {
+		// A push or pop's direction belongs only to the page that show just
+		// entered. Route replacements inside it — a message category or a
+		// search kind — must not inherit the push that opened the page.
+		a.phoneNavMotion, a.phoneNavFor = 0, phonePageKey{}
+		if a.phoneNavDir != 0 {
+			a.phoneNavMotion, a.phoneNavFor = a.phoneNavDir, a.phonePageKey()
+		}
+		a.phoneNavDir = 0
+	}
 	if r.page == pageSearch {
 		a.query, a.searched = r.query, r
 	}
@@ -205,11 +220,21 @@ func (a *app) load(r route) {
 	case pagePodcasts:
 		a.loadPodcastTab()
 	case pageMessages:
-		a.loadConversations()
-	case pageChat:
-		ch := a.chatFor(r.id, a.peerOf(r.id))
-		if !ch.loaded {
-			a.loadChat(ch, r.id, false)
+		if r.id != 0 {
+			a.openThread(r.id)
+		} else if r.section == messagePrivate {
+			// A loaded center keeps its pages on the way back; the polls
+			// and the window's focus refresh it quietly.
+			if !a.msgPage.loaded {
+				a.loadConversations(false)
+			}
+		} else if st := a.noticeStateFor(r.section); !st.page.loaded {
+			a.loadNotifications(r.section, false)
+		}
+	case pageRelations:
+		key := relationKey{uid: r.id, kind: r.relation}
+		if !a.relationState(key).page.loaded {
+			a.loadRelations(key, false)
 		}
 	}
 }
@@ -273,7 +298,8 @@ func (a *app) sidebar(c *ui.Context) {
 			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts})
 			a.navItem(c, iconNote, "本地音乐", route{page: pageLocal})
 			a.navItem(c, iconPodcast, "播客", route{page: pagePodcasts})
-			a.navItem(c, iconMail, "私信", route{page: pageMessages})
+			a.navItem(c, iconFeed, "动态", route{page: pageFeed})
+			a.navItem(c, iconMail, "消息", route{page: pageMessages}, a.messageBadge())
 			if a.searched.query != "" {
 				a.navItem(c, iconSearch, "搜索结果", a.searched)
 			}
@@ -289,7 +315,7 @@ func (a *app) sidebar(c *ui.Context) {
 	})
 }
 
-func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
+func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, badge ...int) {
 	p := a.pal
 	selected := a.route.page == r.page && !a.nowPlaying
 	b := ui.ButtonBase(c.Key(label)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
@@ -307,7 +333,10 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(17, 17).TextColor(color)
-		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text)
+		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text).Grow(1).MinWidth(0)
+		if len(badge) > 0 && badge[0] > 0 {
+			countBadge(c, badge[0])
+		}
 	})
 	if b.Clicked() {
 		a.open(r)
@@ -349,11 +378,10 @@ func (a *app) insets(c *ui.Context) (top, bottom float32) {
 			top = safeTop + 44
 		}
 		if safeBottom > 120 {
-			// The keyboard is up: the dock is not built, and its room goes
-			// to it.
 			return top, safeBottom
 		}
-		return top, safeBottom + a.phoneDockHeight(safeBottom)
+		bottom = safeBottom + a.phoneDockHeight(safeBottom)
+		return top, bottom
 	}
 	top = topBar(c)
 	if runtime.GOOS == "darwin" {
@@ -369,6 +397,9 @@ func (a *app) phoneDockHeight(safeBottom float32) float32 {
 	height := float32(62) + max(10, safeBottom-14) - safeBottom + 12
 	if a.pl.Current() != nil {
 		height += 56 + 8
+	}
+	if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+		height += 48 + 7
 	}
 	return height
 }
@@ -488,16 +519,16 @@ func (a *app) content(c *ui.Context) {
 		a.podcastsPage(c)
 	case pageFeed:
 		a.phoneFeed(c)
+	case pageMessages:
+		a.messagesPage(c)
+	case pageRelations:
+		a.relationsPage(c)
 	case pageLocal:
 		a.localPage(c)
 	case pageLibrary:
 		a.phoneLibrary(c)
 	case pageSettings:
 		a.settingsView(c)
-	case pageMessages:
-		a.messagesPage(c)
-	case pageChat:
-		a.chatPage(c)
 	}
 }
 

@@ -391,7 +391,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 				a.npRise(ui.Row(c).Height(16).AlignItems(ui.Center), 2).Children(func() {
 					ui.Text(c, clock(pl.Position())).FontSize(11).FontFeatures("tnum").TextColor(white.Alpha(0.5))
 					ui.Spacer(c)
-					qualityBadge(c, pl.Stream())
+					qualityBadge(c, pl.Stream(), 1)
 					ui.Spacer(c)
 					status := "-" + clock(pl.Duration()-pl.Position())
 					if pl.Loading() {
@@ -558,8 +558,9 @@ func (a *app) radioChip(c *ui.Context, name string) {
 	}
 }
 
-// qualityBadge marks a lossless stream, as it plays.
-func qualityBadge(c *ui.Context, st *netease.Stream) {
+// qualityBadge marks a lossless stream, as it plays, scale up on the
+// phone's timeline.
+func qualityBadge(c *ui.Context, st *netease.Stream, scale float32) {
 	if st == nil || !netease.Lossless(st.Level) {
 		return
 	}
@@ -567,8 +568,8 @@ func qualityBadge(c *ui.Context, st *netease.Stream) {
 	if st.Level == "hires" {
 		label = "Hi-Res"
 	}
-	ui.Text(c, label).FontSize(9.5).FontWeight(800).LetterSpacing(0.6).TextColor(ui.Hex("#f5d58a")).
-		Padding(1, 6).Radius(4).Border(1, ui.Hex("#f5d58a").Alpha(0.55))
+	ui.Text(c, label).FontSize(9.5*scale).FontWeight(800).LetterSpacing(0.6*scale).TextColor(ui.Hex("#f5d58a")).
+		Padding(1*scale, 6*scale).Radius(4*scale).Border(1, ui.Hex("#f5d58a").Alpha(0.55))
 }
 
 // stageBar is the slim bar along the foot of the stage: what plays, where
@@ -650,6 +651,10 @@ type lyricPaneState struct {
 	seeking   bool
 	seekStamp time.Time
 	seekY     float32
+	// Lyric share selection, Apple's long-press share: the rows chosen in
+	// tap order, empty while the mode is off. Selecting holds the list
+	// where it is the way manual browsing does.
+	shareSel []int
 }
 
 // lyricClarityButton toggles the blur of the lyrics not sung, floating
@@ -789,6 +794,9 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 		}
 	}
 	a.timedLines(c, scroll, lines, pos, cur, lag, linesStyle{size: size, weight: 800, lineHeight: 1.25, quiet: quiet, state: state, depth: true, virtual: a.phone, listPadding: h * 0.5}, nil)
+	if a.phone && len(state.shareSel) > 0 {
+		a.phoneLyricSharePill(c, tr, state)
+	}
 	if a.phone && !c.Preferences().ReduceMotion {
 		ready := ui.Local(scroll, "lyrics-ready", func() bool { return false })
 		if !*ready && scroll.LayoutBounds().H > 0 && (state.seeking || state.lyricAt == cur) && !state.lyricListJump && !state.lyricGlide.pending {
@@ -821,7 +829,9 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 // holds the scroll, then sends them back to the line sung after a few
 // seconds at rest.
 func (a *app) phoneLyricSeekWatch(c *ui.Context, state *lyricPaneState) {
-	if !state.seeking {
+	if !state.seeking || len(state.shareSel) > 0 {
+		// While lines are chosen to share, the list stays put until the
+		// listener leaves the mode.
 		return
 	}
 	if state.lyricScroll.Y != state.seekY {
@@ -892,6 +902,19 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 		}
 		line := ui.ButtonBase(c.Key(i)).Column().AlignItems(ui.Start).Padding(padding, 12).Radius(12).Gap(6).FocusRing(false).Label(l.Text)
 		on := i == cur
+		// Apple's share selection: the chosen lines sit in capsules, the
+		// lines after the last choice stay bright as tap targets, and the
+		// rest dim to Apple's deselected color and shrink.
+		sel, selMode := -1, false
+		if a.phone && st.depth {
+			selMode = len(state.shareSel) > 0
+			for r, s := range state.shareSel {
+				if s == i {
+					sel = r
+					break
+				}
+			}
+		}
 		alpha := float32(0.28)
 		if on {
 			alpha = 1
@@ -915,14 +938,45 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 			scaleMotion = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}
 			fadeTime = 220 * time.Millisecond
 		}
+		if selMode {
+			switch {
+			case sel >= 0:
+				alpha, scale = 1, 1
+			case i > state.shareSel[len(state.shareSel)-1]:
+				// Coming up after the last choice: bright enough to tap.
+				alpha, scale = 0.85, 1
+			default:
+				alpha, scale = 0.4, 0.98
+			}
+			if line.Pressed() {
+				// Apple's touch-down transform while a line is held.
+				scale = 0.95
+			}
+			scaleMotion = ui.Animation{Spring: npSpring}
+			fadeTime = 120 * time.Millisecond
+			line.Description("轻点选择一行来分享")
+		}
 		line.TransformOrigin(0, 0.5).AnimatePose(ui.Pose{Scale: scale}, scaleMotion)
 		line.Children(func() {
 			// The line fades as a pose, in frames that only paint, rather
 			// than building the view at the display's rate as it does.
 			text := ui.Column(c).AlignItems(ui.Start).Gap(6)
+			// The capsule behind a chosen line: Apple paints a rounded veil
+			// over the artwork hugging the line's ink, a soft glow breathing
+			// through it. Drawn, so choosing a line never reflows the list.
+			if sel >= 0 {
+				ink := l.Text
+				if len(l.Words) > 0 {
+					ink = joinLyricWords(l.Words)
+				}
+				capsule := ui.Local(text, "share-capsule", func() *shareInk { return nil })
+				text.Draw(func(p *ui.Painter, r ui.Rect) {
+					a.paintLyricShareCapsule(p, r, capsule, ink, st, lang)
+				})
+			}
 			blurEnabled := st.depth && a.settings.LyricsBlur && !c.Preferences().ReduceMotion
 			var blur float32
-			if blurEnabled && !on && !seeking && !line.Hovered() && !a.phonePlayerMoving {
+			if blurEnabled && !selMode && !on && !seeking && !line.Hovered() && !a.phonePlayerMoving {
 				distance := i - cur
 				if distance < 0 {
 					distance = -distance
@@ -942,9 +996,11 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				// The phone's sung line wipes bright across its words as
 				// Apple's do, painted rather than built; a line with
 				// words shows them joined, so turning lit doesn't reflow it.
+				// Choosing lines to share freezes the wipe: the lines read
+				// as they will be shared, plain.
 				if a.phone && st.depth {
 					switch {
-					case on && len(l.Words) > 0:
+					case on && len(l.Words) > 0 && !selMode:
 						a.phoneLyricWords(c, l.Words, st, lang)
 					case len(l.Words) > 0:
 						ui.Text(c, joinLyricWords(l.Words)).Lang(lang).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(-0.4).TextColor(white)
@@ -1004,11 +1060,26 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 			}
 		})
 		if line.Clicked() {
-			if a.phone {
+			switch {
+			case selMode:
+				// Choosing lines to share: a tap toggles the line, no seek.
+				a.phoneLyricShareTap(state, i)
+			case a.phone:
 				state.seeking, state.lyricAt = false, -2
 				mygo.Haptics.Selection()
+				pl.Seek(l.At)
+			default:
+				pl.Seek(l.At)
 			}
-			pl.Seek(l.At)
+		}
+		// A long-press opens Apple's lyric share: the line chosen, the list
+		// held, the share pill up.
+		if a.phone && st.depth && !st.quiet && line.LongPressed() {
+			if selMode {
+				a.phoneLyricShareTap(state, i)
+			} else {
+				a.phoneLyricShareEnter(state, i)
+			}
 		}
 		if on {
 			active = line
@@ -1028,7 +1099,12 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 						if foot != nil {
 							foot()
 						}
-						ui.ButtonBase(c.Key("tail-space")).Height(st.listPadding).Label("返回封面").OnClick(returnToCover)
+						tail := ui.ButtonBase(c.Key("tail-space")).Height(st.listPadding).Label("返回封面").OnClick(returnToCover)
+						if len(state.shareSel) > 0 {
+							// Under the share selection the tail leaves the
+							// mode instead of leaving the lyrics.
+							tail.Label("退出歌词分享").OnClick(func() { a.phoneLyricShareLeave(state) })
+						}
 					})
 					return
 				}

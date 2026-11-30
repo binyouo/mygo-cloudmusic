@@ -8,8 +8,18 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
-// Scroll and element identity belong to one entry in a tab's history.
+// Element identity belongs to one entry in a tab's history. Subsections
+// that replace their route in place — message categories and search kinds —
+// share it, so changing one does not send the whole page out and back in.
 type phonePageKey struct {
+	route
+	tab   pageKind
+	depth int
+}
+
+// Scroll identity is the entry's full route: subsections keep their own
+// places even while they share the page's element identity.
+type phoneScrollKey struct {
 	route
 	tab   pageKind
 	depth int
@@ -20,13 +30,34 @@ type phonePageScroll struct {
 	scroll ui.ScrollState
 }
 
-func (a *app) phonePageKey() phonePageKey {
-	return phonePageKey{route: a.route, tab: a.phoneTab, depth: len(a.history)}
+func phoneVisualRoute(r route) route {
+	if r.page == pageMessages && r.id == 0 {
+		r.section = messagePrivate
+	}
+	if r.page == pageSearch {
+		r.kind = 0
+	}
+	return r
 }
 
-func (a *app) phoneScroll(key phonePageKey) *phonePageScroll {
+func phonePageKeys(r route, tab pageKind, depth int) (phonePageKey, phoneScrollKey) {
+	return phonePageKey{route: phoneVisualRoute(r), tab: tab, depth: depth},
+		phoneScrollKey{route: r, tab: tab, depth: depth}
+}
+
+func (a *app) phonePageKey() phonePageKey {
+	key, _ := phonePageKeys(a.route, a.phoneTab, len(a.history))
+	return key
+}
+
+func (a *app) phoneScrollKey() phoneScrollKey {
+	_, key := phonePageKeys(a.route, a.phoneTab, len(a.history))
+	return key
+}
+
+func (a *app) phoneScroll(key phoneScrollKey) *phonePageScroll {
 	if a.phoneScrolls == nil {
-		a.phoneScrolls = make(map[phonePageKey]*phonePageScroll)
+		a.phoneScrolls = make(map[phoneScrollKey]*phonePageScroll)
 	}
 	st := a.phoneScrolls[key]
 	if st == nil {
@@ -50,7 +81,7 @@ func (a *app) ps() *ui.ScrollState {
 		return &a.phonePreviewScroll.scroll
 	}
 	if a.phone {
-		return &a.phoneScroll(a.phonePageKey()).scroll
+		return &a.phoneScroll(a.phoneScrollKey()).scroll
 	}
 	return &a.pageScroll
 }
@@ -60,7 +91,7 @@ func (a *app) ls() *ui.ListState {
 		return &a.phonePreviewScroll.list
 	}
 	if a.phone {
-		return &a.phoneScroll(a.phonePageKey()).list
+		return &a.phoneScroll(a.phoneScrollKey()).list
 	}
 	return &a.trackList
 }
@@ -136,8 +167,13 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 			}
 			*lastTab = a.phoneTab
 		}
+		key, scrollKey := phonePageKeys(a.route, a.phoneTab, len(a.history))
+		navMotion := 0
+		if a.phoneNavFor == key {
+			navMotion = a.phoneNavMotion
+		}
 		if progress == 0 && !reduced {
-			switch a.phoneNavDir {
+			switch navMotion {
 			case 1:
 				deck.ChildExit(ui.Motion{XPercent: -25, Opacity: 0.82})
 			case -1:
@@ -149,10 +185,10 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 			}
 		}
 		deck.Children(func() {
-			key := a.phonePageKey()
 			if progress > 0 {
-				prev := phonePageKey{route: a.history[key.depth-1], tab: key.tab, depth: key.depth - 1}
-				a.phonePage(c, prev, top, true, func(page ui.Element) {
+				prevRoute := a.history[key.depth-1]
+				prev, prevScrollKey := phonePageKeys(prevRoute, key.tab, key.depth-1)
+				a.phonePage(c, prev, prevScrollKey, top, true, func(page ui.Element) {
 					page.Transition(phonePageStill)
 					if !reduced {
 						page.Translate(-w*0.25*(1-progress), 0).DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -161,7 +197,7 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 					}
 				})
 			}
-			a.phonePage(c, key, top, false, func(page ui.Element) {
+			a.phonePage(c, key, scrollKey, top, false, func(page ui.Element) {
 				switch {
 				case covered:
 					page.Transition(phonePageStill)
@@ -173,7 +209,7 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 						page.Translate(w*progress, 0).Shadow(-8, 0, 20, 0, ui.RGBA(0, 0, 0, 0.14*(1-progress)))
 					}
 				case !reduced:
-					switch a.phoneNavDir {
+					switch navMotion {
 					case 1:
 						page.ZIndex(1).Transition(ui.ElementTransition{Animation: &pageSwipe, Enter: &ui.Motion{XPercent: 100}, Exit: &ui.Motion{Opacity: 0}})
 					case -1:
@@ -196,12 +232,12 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 	})
 }
 
-func (a *app) phonePage(c *ui.Context, key phonePageKey, top float32, preview bool, motion func(ui.Element)) {
+func (a *app) phonePage(c *ui.Context, key phonePageKey, scrollKey phoneScrollKey, top float32, preview bool, motion func(ui.Element)) {
 	page := ui.Column(c.Key(key)).Grow(1).MinHeight(0).MinWidth(0).Background(a.pal.bg)
 	if preview {
 		page.Absolute().Top(0).Bottom(0).Left(0).Right(0).ZIndex(-2).IgnoreInput(true).AccessHidden(true)
 		r, underTop, underBottom := a.route, a.underTop, a.underBottom
-		a.route, a.phonePreviewScroll = key.route, a.phoneScroll(key)
+		a.route, a.phonePreviewScroll = scrollKey.route, a.phoneScroll(scrollKey)
 		defer func() {
 			a.route, a.phonePreviewScroll = r, nil
 			a.underTop, a.underBottom = underTop, underBottom

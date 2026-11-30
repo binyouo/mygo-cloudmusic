@@ -26,9 +26,13 @@ func (a *app) loadFeed(more bool) {
 	if !a.feedPage.loaded {
 		before = -1
 	}
+	revision := a.accountRevision
 	go func() {
 		events, last, m, err := followFeed(feedPageSize, before)
 		a.post(func() {
+			if revision != a.accountRevision {
+				return
+			}
 			a.feedPage.loading = false
 			if err != nil {
 				a.feedPage.err = "动态加载失败"
@@ -55,13 +59,23 @@ func (a *app) phoneFeed(c *ui.Context) {
 		pad := a.pagePadding()
 		scroll := a.ps()
 		a.underTop = scroll.Y > 0
+		// Rows out of view are not built, their marks with them: the end
+		// mark corrects this while the last row shows, and content is
+		// under the player whenever it doesn't.
+		a.underBottom = true
 		events := a.feedEvents
 		ui.List(c.Key("feed"), a.ls(), len(events)+2, func(i int) {
 			switch i {
 			case 0:
-				a.heading(c, "动态", "")
+				ui.Column(c).Children(func() {
+					a.startMark(c)
+					a.heading(c, "动态", "")
+				})
 			case len(events) + 1:
-				a.pageFoot(c, &a.feedPage, func() { a.loadFeed(true) })
+				ui.Column(c).Children(func() {
+					defer a.endMark(c)
+					a.pageFoot(c, &a.feedPage, func() { a.loadFeed(true) })
+				})
 			default:
 				e := &events[i-1]
 				a.event(c.Key(e.ID), e)

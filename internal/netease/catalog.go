@@ -142,6 +142,9 @@ type User struct {
 	Follows   int    `json:"follows"`
 	// ArtistID is their artist's page, or 0 when they are none.
 	ArtistID int64 `json:"artistId"`
+	// UserType is NetEase's account kind: zero is a normal listener, 4 an
+	// artist, and the other nonzero kinds official or otherwise special.
+	UserType int `json:"userType"`
 }
 
 // UserDetail returns who a user is.

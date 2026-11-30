@@ -316,7 +316,9 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 	at := parts.Track.AnimateTo("at", float32(*selected), ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}})
 	n := len(labels)
 	dark := t.Dark
-	parts.Track.Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
+	// The control hugs its segments, as macOS draws it: placed in a column
+	// it would otherwise stretch the whole width with dead track.
+	parts.Track.Width(float32(n)*width + 2*inset).Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
 		// Hairlines between segments, but beside the capsule.
 		for i := 1; i < n; i++ {
 			if d := float32(i) - at; d > -1 && d < 2 {
@@ -343,6 +345,18 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 	return *selected != before
 }
 
+// countBadge is the red count a navigation entry wears for what waits
+// there, as NetEase's own entries do; past 99 it just says 99+.
+func countBadge(c *ui.Context, n int) {
+	label := "99+"
+	if n <= 99 {
+		label = fmt.Sprint(n)
+	}
+	ui.Box(c).Height(16).MinWidth(16).PaddingX(4).Radius(8).Center().Background(ui.RGB(250, 80, 78)).Children(func() {
+		ui.Text(c, label).FontSize(10).FontWeight(700).TextColor(ui.Hex("#ffffff")).SingleLine()
+	})
+}
+
 // paged is how a list loaded a page at a time is coming along.
 type paged struct {
 	loaded  bool // whether the first page came
@@ -352,8 +366,8 @@ type paged struct {
 }
 
 // pageFoot ends a list loaded a page at a time, asking next for the next
-// page once it is within a screen of coming into view: where the last
-// failed, it says so, with a button to try again.
+// page once it scrolls into view: where the last failed, it says so,
+// with a button to try again.
 func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 	foot := ui.Row(c.Key("foot")).Height(56).Gap(12).Center()
 	foot.Children(func() {
@@ -368,7 +382,7 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 		}
 	})
 	_, h := c.Size()
-	if b := foot.Bounds(); pg.more && !pg.loading && pg.err == "" && b.W > 0 && b.Y < 2*h {
+	if b := foot.Bounds(); pg.more && !pg.loading && pg.err == "" && b.W > 0 && b.Y < h {
 		next()
 	}
 }

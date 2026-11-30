@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -15,12 +16,13 @@ import (
 
 // These edit playlists with NetEase; tests replace them.
 var (
-	createPlaylist     = netease.CreatePlaylist
-	renamePlaylist     = netease.RenamePlaylist
-	addToPlaylist      = netease.AddToPlaylist
-	removeFromPlaylist = netease.RemoveFromPlaylist
-	deletePlaylist     = netease.DeletePlaylist
-	savePlaylist       = netease.SubscribePlaylist
+	createPlaylist      = netease.CreatePlaylist
+	renamePlaylist      = netease.RenamePlaylist
+	addToPlaylist       = netease.AddToPlaylist
+	removeFromPlaylist  = netease.RemoveFromPlaylist
+	deletePlaylist      = netease.DeletePlaylist
+	savePlaylist        = netease.SubscribePlaylist
+	updatePlaylistOrder = netease.UpdatePlaylistOrder
 )
 
 // nameDialog asks for a playlist's name: a new one's, or one's new name.
@@ -48,6 +50,339 @@ func (a *app) editable(id int64) *netease.Playlist {
 		}
 	}
 	return nil
+}
+
+// playlistOrder is one order of a playlist: every ID NetEase knows, and
+// the songs whose details loaded. IDs with no details are unavailable
+// songs, which still count in the full order.
+type playlistOrder struct {
+	ids    []int64
+	tracks []netease.Track
+}
+
+// playlistSort is one playlist's edit session: the order it began with, the
+// song chosen to move, and the order it has as the listener drags. NetEase
+// hears of it only when the listener confirms.
+type playlistSort struct {
+	on      bool
+	pid     int64
+	before  playlistOrder // the order entering the session found
+	track   int64         // the song chosen to move, or 0
+	dirty   bool          // the order changed since the session began
+	sending bool          // the confirmed order is on its way to NetEase
+}
+
+// playlistSortCommit is one confirmed order whose answer is due.
+type playlistSortCommit struct {
+	pid     int64
+	ids     []int64
+	profile *netease.Profile
+	pl      *netease.Playlist
+}
+
+// playlistOrderIDs returns the full order of pl. Test fixtures and early
+// sidebar copies can have only their songs; then those are all the IDs
+// known.
+func playlistOrderIDs(pl *netease.Playlist) []int64 {
+	if len(pl.TrackIDs) == 0 {
+		ids := make([]int64, len(pl.Tracks))
+		for i, tr := range pl.Tracks {
+			ids[i] = tr.ID
+		}
+		return ids
+	}
+	ids := make([]int64, len(pl.TrackIDs))
+	for i, tr := range pl.TrackIDs {
+		ids[i] = tr.ID
+	}
+	return ids
+}
+
+func writePlaylistOrderIDs(pl *netease.Playlist, ids []int64) {
+	pl.TrackIDs = pl.TrackIDs[:0]
+	for _, id := range ids {
+		pl.TrackIDs = append(pl.TrackIDs, struct {
+			ID int64 `json:"id"`
+		}{id})
+	}
+	// A fixture or sidebar copy that only had Tracks now knows that they
+	// are all resolved. Real playlist pages already count the unavailable
+	// songs in TrackOffset.
+	if pl.TrackOffset == 0 && len(pl.TrackIDs) == len(pl.Tracks) {
+		pl.TrackOffset = len(pl.TrackIDs)
+	}
+}
+
+// playlistOrderPositions maps each visible song to its index in the full
+// ID order. The visible order must be the full order filtered, or a drop
+// could move the wrong ID where unavailable songs are missing.
+func playlistOrderPositions(pl *netease.Playlist, ids []int64) ([]int, bool) {
+	at := make(map[int64]int, len(ids))
+	for i, id := range ids {
+		if _, dup := at[id]; dup {
+			return nil, false
+		}
+		at[id] = i
+	}
+	positions := make([]int, len(pl.Tracks))
+	prev := -1
+	for i, tr := range pl.Tracks {
+		pos, ok := at[tr.ID]
+		if !ok || pos <= prev {
+			return nil, false
+		}
+		positions[i] = pos
+		prev = pos
+	}
+	return positions, true
+}
+
+// moveSliceRows moves rows, in order, before to in the original indexing,
+// as ListState.Reorder asks.
+func moveSliceRows[T any](items []T, rows []int, to int) []T {
+	moved := make([]T, 0, len(rows))
+	for _, row := range rows {
+		moved = append(moved, items[row])
+	}
+	rest := make([]T, 0, len(items)-len(rows))
+	at := -1
+	for i, it := range items {
+		if i == to {
+			at = len(rest)
+		}
+		if !slices.Contains(rows, i) {
+			rest = append(rest, it)
+		}
+	}
+	if to == len(items) {
+		at = len(rest)
+	}
+	if at < 0 {
+		return slices.Clone(items)
+	}
+	return slices.Insert(rest, at, moved...)
+}
+
+// playlistOrderMove returns pl before and after moving its visible song
+// from before the visible song target, or its end for target past the
+// last. Hidden unavailable songs keep their relative place in the full IDs.
+func playlistOrderMove(pl *netease.Playlist, from, target int) (before, after playlistOrder, ok bool) {
+	if pl == nil || target == from || target == from+1 {
+		return before, after, false
+	}
+	ids := playlistOrderIDs(pl)
+	positions, consistent := playlistOrderPositions(pl, ids)
+	if !consistent || from < 0 || from >= len(positions) || target < 0 || target > len(positions) {
+		return before, after, false
+	}
+	fullFrom := positions[from]
+	fullTarget := len(ids)
+	if target < len(positions) {
+		fullTarget = positions[target]
+	}
+	before = playlistOrder{ids: slices.Clone(ids), tracks: slices.Clone(pl.Tracks)}
+	after = playlistOrder{
+		ids:    moveSliceRows(ids, []int{fullFrom}, fullTarget),
+		tracks: moveSliceRows(pl.Tracks, []int{from}, target),
+	}
+	return before, after, true
+}
+
+func applyPlaylistOrder(pl *netease.Playlist, order playlistOrder) {
+	writePlaylistOrderIDs(pl, order.ids)
+	pl.Tracks = slices.Clone(order.tracks)
+}
+
+// sortCheck draws the circle that selects a song in a sort session.
+func (a *app) sortCheck(c *ui.Context, selected bool) {
+	p := a.pal
+	b := ui.Box(c).Size(22, 22).Radius(11).Border(1.5, p.faint).Center()
+	if selected {
+		b.Background(p.accent).Border(1.5, p.accent)
+		b.Children(func() { ui.Icon(c, iconCheck).Size(13, 13).TextColor(p.onAccent) })
+	}
+}
+
+// canReorderPlaylist reports whether the playlist's rows may drag now:
+// its own, unfiltered and fully resolved.
+func (a *app) canReorderPlaylist(pl *netease.Playlist, indices []int) bool {
+	return pl != nil && indices == nil && len(pl.Tracks) > 1 &&
+		pl.TrackOffset >= len(pl.TrackIDs) && a.editable(pl.ID) != nil
+}
+
+// canSortPlaylist reports whether the sort button may begin a session:
+// the playlist is fully loaded, owned and unfiltered.
+func (a *app) canSortPlaylist(pl *netease.Playlist) bool {
+	return a.route.page == pagePlaylist && !a.phonePlaylistSearch && a.playlistFilter.query == "" &&
+		a.canReorderPlaylist(pl, nil)
+}
+
+// sortingFor reports whether playlist pid is in a sort session shown now.
+func (a *app) sortingFor(pid int64) bool {
+	return a.sorting.on && a.sorting.pid == pid && a.route.page == pagePlaylist && a.route.id == pid
+}
+
+// startSorting begins a session with the playlist's current order, which
+// Cancel puts back. Nothing reaches NetEase until the listener confirms.
+func (a *app) startSorting(pid int64) {
+	if a.sorting.on {
+		return
+	}
+	pl := a.playlists[pid]
+	if !a.canSortPlaylist(pl) {
+		return
+	}
+	a.sorting = playlistSort{on: true, pid: pid, before: playlistOrder{
+		ids:    playlistOrderIDs(pl),
+		tracks: slices.Clone(pl.Tracks),
+	}}
+}
+
+// toggleSortTrack chooses the song to move, or lets it go.
+func (a *app) toggleSortTrack(pid, id int64) {
+	if !a.sortingFor(pid) || a.sorting.sending {
+		return
+	}
+	if a.sorting.track == id {
+		a.sorting.track = 0
+	} else {
+		a.sorting.track = id
+	}
+	mygo.Haptics.Selection()
+}
+
+// cancelSorting puts the order entering the session back, before NetEase
+// hears of it. A confirmed order has no such way back.
+func (a *app) cancelSorting() {
+	s := &a.sorting
+	if !s.on || s.sending {
+		return
+	}
+	if pl := a.playlists[s.pid]; pl != nil {
+		applyPlaylistOrder(pl, s.before)
+	}
+	dirty := s.dirty
+	*s = playlistSort{}
+	if dirty {
+		a.toast = "已取消排序"
+	}
+}
+
+// leaveSorting puts the order back silently as the page leaves, unless the
+// confirmed order is already on its way.
+func (a *app) leaveSorting() {
+	s := &a.sorting
+	if !s.on || s.sending {
+		return
+	}
+	if pl := a.playlists[s.pid]; pl != nil {
+		applyPlaylistOrder(pl, s.before)
+	}
+	*s = playlistSort{}
+}
+
+// confirmSorting sends the session's order once. It stays on screen until
+// NetEase answers, so a failure leaves the draft to retry or cancel.
+func (a *app) confirmSorting() {
+	s := &a.sorting
+	if !s.on || s.sending {
+		return
+	}
+	pl := a.playlists[s.pid]
+	if pl == nil {
+		*s = playlistSort{}
+		return
+	}
+	if slices.Equal(playlistOrderIDs(pl), s.before.ids) {
+		*s = playlistSort{}
+		return
+	}
+	s.sending = true
+	commit := playlistSortCommit{pid: s.pid, ids: playlistOrderIDs(pl), profile: a.profile, pl: pl}
+	go func() {
+		err := updatePlaylistOrder(commit.pid, commit.ids...)
+		a.post(func() { a.sortingAnswered(commit, err) })
+	}()
+}
+
+func (a *app) sortingAnswered(c playlistSortCommit, err error) {
+	s := &a.sorting
+	if !s.on || s.pid != c.pid {
+		return
+	}
+	s.sending = false
+	if a.profile != c.profile || a.playlists[c.pid] != c.pl {
+		*s = playlistSort{}
+		if err != nil {
+			a.toast = "排序失败，请稍后再试"
+		}
+		return
+	}
+	if err != nil {
+		if a.sortingFor(c.pid) {
+			// The listener stayed: keep the draft so they can retry or
+			// cancel it back to the order entering the session.
+			a.toast = "排序失败，请稍后再试"
+			return
+		}
+		applyPlaylistOrder(c.pl, s.before)
+		*s = playlistSort{}
+		a.toast = "排序失败，请稍后再试"
+		return
+	}
+	*s = playlistSort{}
+	a.toast = "顺序已保存"
+}
+
+// moveSortTrackToEnd puts the chosen song after every other one.
+func (a *app) moveSortTrackToEnd() {
+	s := &a.sorting
+	if !s.on || s.track == 0 || s.sending {
+		return
+	}
+	pl := a.playlists[s.pid]
+	if pl == nil || !a.canReorderPlaylist(pl, nil) {
+		return
+	}
+	from := slices.IndexFunc(pl.Tracks, func(t netease.Track) bool { return t.ID == s.track })
+	if from < 0 || from == len(pl.Tracks)-1 {
+		return
+	}
+	a.reorderPlaylist(s.pid, from, len(pl.Tracks))
+	a.ls().ScrollTo(len(pl.Tracks), ui.End)
+}
+
+// reorderPlaylistRows translates the list's rows, whose first is the
+// playlist header and whose last is its loading footer, to visible songs.
+func (a *app) reorderPlaylistRows(pid int64, rows []int, to, count int) {
+	if !a.sortingFor(pid) || a.sorting.sending || len(rows) != 1 {
+		return
+	}
+	row := rows[0]
+	if row <= 0 || row > count {
+		return
+	}
+	target := max(1, min(to, count+1)) - 1
+	a.reorderPlaylist(pid, row-1, target)
+}
+
+// reorderPlaylist moves a song in the session's draft. It reaches NetEase
+// only when confirmSorting sends the whole order.
+func (a *app) reorderPlaylist(pid int64, from, target int) {
+	s := &a.sorting
+	if !s.on || s.pid != pid || s.sending {
+		return
+	}
+	pl := a.playlists[pid]
+	if pl == nil || !a.canReorderPlaylist(pl, nil) {
+		return
+	}
+	_, after, ok := playlistOrderMove(pl, from, target)
+	if !ok {
+		return
+	}
+	applyPlaylistOrder(pl, after)
+	s.dirty = true
 }
 
 func (a *app) playlistManagementActions(pl *netease.Playlist, mine bool, item func(string, func()), separator func()) {
@@ -352,13 +687,31 @@ func (a *app) addTo(pid int64, tr *netease.Track) {
 // removeFrom takes tr out of the listener's playlist pid, at once in the
 // app and then with NetEase, which may refuse: the song comes back then.
 func (a *app) removeFrom(pid int64, tr *netease.Track) {
+	if a.sorting.on && a.sorting.pid == pid {
+		if a.sorting.sending {
+			return
+		}
+		a.leaveSorting()
+	}
 	id := tr.ID
 	pl := a.playlists[pid]
 	var before []netease.Track
+	var beforeIDs []int64
+	beforeOffset := 0
 	if pl != nil {
 		// A new list: the player may be playing the old one.
 		before = pl.Tracks
 		pl.Tracks = slices.DeleteFunc(slices.Clone(before), func(t netease.Track) bool { return t.ID == id })
+		beforeIDs = playlistOrderIDs(pl)
+		beforeOffset = pl.TrackOffset
+		if len(pl.TrackIDs) != 0 {
+			if at := slices.Index(beforeIDs, id); at >= 0 {
+				writePlaylistOrderIDs(pl, slices.Delete(slices.Clone(beforeIDs), at, at+1))
+				if at < pl.TrackOffset {
+					pl.TrackOffset--
+				}
+			}
+		}
 	}
 	go func() {
 		err := removeFromPlaylist(pid, id)
@@ -366,6 +719,10 @@ func (a *app) removeFrom(pid int64, tr *netease.Track) {
 			if err != nil {
 				if pl != nil && a.playlists[pid] == pl {
 					pl.Tracks = before
+					if len(beforeIDs) != 0 {
+						writePlaylistOrderIDs(pl, beforeIDs)
+						pl.TrackOffset = beforeOffset
+					}
 				}
 				a.toast = "移除失败，请稍后再试"
 				return

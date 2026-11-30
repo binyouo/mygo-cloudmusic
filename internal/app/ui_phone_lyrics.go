@@ -1,13 +1,17 @@
 package app
 
 import (
+	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/netease"
 )
 
 // joinLyricWords joins the words of a line back into its text: karaoke
@@ -184,4 +188,140 @@ func phoneLag(a float64, tau time.Duration) float64 {
 		return a
 	}
 	return a * (1 + lyricOmegaPhone*t) * math.Exp(-lyricOmegaPhone*t)
+}
+
+// phoneLyricShareMaxLines is how many lines a lyric share selection keeps,
+// Apple's LyricsX default: a tap beyond the last replaces the selection.
+const phoneLyricShareMaxLines = 2
+
+// startShareSheet shows the system share sheet; swapped out in tests.
+var startShareSheet = mygo.Share
+
+// shareInk is the cached shape of a chosen line's text, so the capsule
+// painted behind it hugs the ink without shaping it again every frame.
+type shareInk struct {
+	text   string
+	size   float32
+	weight int
+	height float32
+	lang   string
+	width  float32
+	layout *ui.TextLayout
+}
+
+// paintLyricShareCapsule paints Apple's lyric share highlight behind a
+// chosen line: a rounded veil (white at 8%, corner 16) reaching Apple's
+// 16pt margin past the ink and 7pt above and below it, with the soft glow
+// its spec gives (radius 5) breathing through.
+func (a *app) paintLyricShareCapsule(p *ui.Painter, r ui.Rect, cell **shareInk, ink string, st linesStyle, lang string) {
+	k := *cell
+	if k == nil || k.text != ink || k.size != st.size || k.weight != st.weight ||
+		k.height != st.lineHeight || k.lang != lang || k.width != r.W {
+		k = &shareInk{text: ink, size: st.size, weight: st.weight, height: st.lineHeight,
+			lang: lang, width: r.W, layout: ui.ShapeRichText(
+				[]ui.Span{{Text: ink, Size: st.size, Weight: st.weight, Lang: lang, LetterSpacing: -0.4}},
+				ui.Font{Size: st.size, Weight: st.weight, Lang: lang, LineHeight: st.lineHeight}, r.W+0.5)}
+		*cell = k
+	}
+	w, _ := k.layout.Size()
+	// The height reaches past the whole line, a translation under it
+	// included, so the capsule covers what is shared.
+	box := ui.Rect{X: r.X - 16, Y: r.Y - 7, W: w + 32, H: r.H + 14}
+	p.Shadow(box, 16, 0, 0, 5, 0, white.Alpha(0.4))
+	p.Fill(box, white.Alpha(0.08), 16)
+}
+
+// phoneLyricShareEnter opens the lyric share selection on the line a
+// finger long-pressed: the line chosen, the list held where it is.
+func (a *app) phoneLyricShareEnter(state *lyricPaneState, i int) {
+	state.shareSel = []int{i}
+	state.seeking, state.seekStamp, state.seekY = true, time.Now(), state.lyricScroll.Y
+	mygo.Haptics.Selection()
+}
+
+// phoneLyricShareLeave ends the share selection and hands the list back
+// to the line being sung, the way the mode closes in Apple's.
+func (a *app) phoneLyricShareLeave(state *lyricPaneState) {
+	if len(state.shareSel) == 0 {
+		return
+	}
+	state.shareSel = nil
+	state.seeking, state.lyricAt = false, -2
+}
+
+// phoneLyricShareTap toggles a tapped line in the share selection. Past
+// Apple's two lines a tap replaces the selection with the new line.
+func (a *app) phoneLyricShareTap(state *lyricPaneState, i int) {
+	for r, s := range state.shareSel {
+		if s == i {
+			state.shareSel = append(state.shareSel[:r], state.shareSel[r+1:]...)
+			mygo.Haptics.Selection()
+			return
+		}
+	}
+	if len(state.shareSel) >= phoneLyricShareMaxLines {
+		state.shareSel = []int{i}
+	} else {
+		state.shareSel = append(state.shareSel, i)
+	}
+	mygo.Haptics.Selection()
+}
+
+// phoneLyricShareRun hands the chosen lines to the system share sheet with
+// the song's page, as Apple shares the verse with its track. The sheet
+// shows over the player; the selection ends as it rises.
+func (a *app) phoneLyricShareRun(tr *netease.Track, state *lyricPaneState) {
+	lines, _ := a.pl.Lyrics()
+	idx := append([]int(nil), state.shareSel...)
+	sort.Ints(idx)
+	var b strings.Builder
+	for _, i := range idx {
+		if i >= 0 && i < len(lines) {
+			b.WriteString(strings.TrimSpace(lines[i].Text))
+			b.WriteString("\n")
+		}
+	}
+	text := strings.TrimRight(b.String(), "\n")
+	a.phoneLyricShareLeave(state)
+	if text == "" {
+		return
+	}
+	mygo.Haptics.Light()
+	// Share shows the sheet and waits for it, so it leaves the UI loop.
+	share := mygo.ShareOptions{Text: text, URL: fmt.Sprintf("https://music.163.com/song?id=%d", tr.ID)}
+	go func() { _ = startShareSheet(share) }()
+}
+
+// phoneLyricSharePill floats the share controls over the lyrics while
+// lines are chosen: a cancel capsule and the share one, rising from the
+// pane's bottom edge the way Apple's toolbar does.
+func (a *app) phoneLyricSharePill(c *ui.Context, tr *netease.Track, state *lyricPaneState) {
+	bar := ui.Row(c.Key("lyric-share-pill")).Absolute().Bottom(12).Left(0).Right(0).ZIndex(6).
+		Justify(ui.Center).AlignItems(ui.Center).Gap(10).PassThrough()
+	if !c.Preferences().ReduceMotion {
+		bar.Transition(ui.ElementTransition{
+			Animation: &ui.Animation{Spring: npSpring},
+			Enter:     &ui.Motion{Y: 14, Opacity: 0},
+			Exit:      &ui.Motion{Y: 14, Opacity: 0},
+		})
+	}
+	bar.Children(func() {
+		cancel := ui.ButtonBase(c.Key("share-cancel")).Height(44).Radius(999).Padding(0, 16).Center().
+			Background(white.Alpha(0.07)).Shadow(0, 1, 8, 0, black.Alpha(0.25)).
+			Label("取消歌词分享").Description("取消选择，返回歌词").OnClick(func() {
+			a.phoneLyricShareLeave(state)
+		})
+		cancel.Children(func() {
+			ui.Text(c, "取消").FontSize(14).FontWeight(600).TextColor(white.Alpha(0.85))
+		})
+		share := ui.ButtonBase(c.Key("share-run")).Height(44).Radius(999).Padding(0, 18).Gap(7).AlignItems(ui.Center).
+			Background(white).Shadow(0, 1, 8, 0, black.Alpha(0.25)).
+			Label("分享歌词").Description("轻点选择一行来分享").OnClick(func() {
+			a.phoneLyricShareRun(tr, state)
+		})
+		share.Children(func() {
+			ui.Icon(c, iconShare).Size(16, 16).Shrink(0)
+			ui.Text(c, "分享歌词").FontSize(14).FontWeight(600).TextColor(black)
+		})
+	})
 }

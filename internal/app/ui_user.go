@@ -145,7 +145,15 @@ func (a *app) userPage(c *ui.Context) {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
 				ui.Text(c, "用户").FontSize(12).FontWeight(600).TextColor(p.accent)
 				ui.Text(c, u.Nickname).FontSize(30).FontWeight(800).LetterSpacing(-0.6).MaxLines(2).LineHeight(1.2)
-				ui.Text(c, fmt.Sprintf("%s 关注 · %s 粉丝", count(u.Follows), count(u.Followeds))).FontSize(13).TextColor(p.muted)
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					a.userCountLink(c, "follows", fmt.Sprintf("%s 关注", count(u.Follows)), p.muted, func() {
+						a.open(route{page: pageRelations, id: id, relation: relationFollowing})
+					})
+					ui.Text(c, "·").FontSize(13).TextColor(p.faint)
+					a.userCountLink(c, "followers", fmt.Sprintf("%s 粉丝", count(u.Followeds)), p.muted, func() {
+						a.open(route{page: pageRelations, id: id, relation: relationFollowers})
+					})
+				})
 				if u.Signature != "" {
 					ui.Text(c, u.Signature).FontSize(12.5).TextColor(p.muted).MaxLines(2).LineHeight(1.45).Margin(2, 0, 0, 0)
 				}
@@ -194,6 +202,18 @@ func (a *app) userPage(c *ui.Context) {
 				}
 			})
 		}
+	})
+}
+
+// userCountLink is one clickable follower or following count in a user
+// header, visually still the quiet metadata line it was.
+func (a *app) userCountLink(c *ui.Context, key, label string, color ui.Color, open func()) {
+	b := ui.ButtonBase(c.Key(key)).Padding(2, 3).Radius(5).Label(label).FocusRing(false).OnClick(open)
+	if !a.phone && b.Hovered() {
+		b.Background(a.pal.hover)
+	}
+	b.Children(func() {
+		ui.Text(c, label).FontSize(13).TextColor(color).SingleLine()
 	})
 }
 
@@ -273,7 +293,15 @@ func (a *app) userPhonePage(c *ui.Context, d *userData) {
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 					ui.Text(c, u.Nickname).FontSize(20).FontWeight(700).SingleLine()
-					ui.Text(c, fmt.Sprintf("%s 关注 · %s 粉丝", count(u.Follows), count(u.Followeds))).FontSize(13).TextColor(white.Alpha(0.75)).SingleLine()
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						a.userCountLink(c, "follows", fmt.Sprintf("%s 关注", count(u.Follows)), white.Alpha(0.75), func() {
+							a.open(route{page: pageRelations, id: id, relation: relationFollowing})
+						})
+						ui.Text(c, "·").FontSize(13).TextColor(white.Alpha(0.45))
+						a.userCountLink(c, "followers", fmt.Sprintf("%s 粉丝", count(u.Followeds)), white.Alpha(0.75), func() {
+							a.open(route{page: pageRelations, id: id, relation: relationFollowers})
+						})
+					})
 					if u.Signature != "" {
 						ui.Text(c, u.Signature).FontSize(12).TextColor(white.Alpha(0.6)).MaxLines(2).LineHeight(1.3)
 					}

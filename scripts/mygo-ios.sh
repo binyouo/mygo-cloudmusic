@@ -51,6 +51,18 @@ prepare_mygo_metal() (
     cached="$dev_dir/$(basename -- "$upstream")-metal-$digest-ios-msl"
     lockf -k "$cached.lock" sh -eu -c '
         if [ -d "$2" ]; then
+            # The cache is keyed by the shader digest, not the module source:
+            # refresh the sources while keeping the generated Metal library
+            # and the shader tag patches that make it build for iOS.
+            rsync -a --delete \
+                --exclude "internal/gpu/metal/shaderlib_ios_gen.go" \
+                --exclude "ui/shader/code_darwin.go" \
+                --exclude "ui/shader/code_other.go" \
+                --exclude ".DS_Store" \
+                "$1/" "$2/"
+            if [ ! -f "$2/internal/gpu/metal/shaderlib_ios_gen.go" ]; then
+                cp "$1/internal/gpu/metal/shaderlib_ios_gen.go" "$2/internal/gpu/metal/shaderlib_ios_gen.go"
+            fi
             exit 0
         fi
         temporary=$(mktemp -d "$2.XXXXXX")

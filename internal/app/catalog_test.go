@@ -365,6 +365,7 @@ func TestPhoneSearchDismissesKeyboardAndSwitchesKind(t *testing.T) {
 			if got := wait(t, asked, "the phone search"); got != (searchRequest{"春日影", netease.SearchSongs, 0}) || tt.Focused("搜索") {
 				t.Fatalf("searched %+v, text focus = %t", got, tt.Focused("搜索"))
 			}
+			pageKey := a.phonePageKey()
 			if hasInsets {
 				insets.SetInsets(28, 0, 18, 0)
 			}
@@ -376,6 +377,9 @@ func TestPhoneSearchDismissesKeyboardAndSwitchesKind(t *testing.T) {
 			tapPhone(t, tt, "播客")
 			if got := wait(t, asked, "the podcast results"); got != (searchRequest{"春日影", netease.SearchPodcasts, 0}) || a.route.kind != netease.SearchPodcasts {
 				t.Fatalf("searched %+v, route = %+v", got, a.route)
+			}
+			if after := a.phonePageKey(); after != pageKey {
+				t.Fatalf("the search kind changed its page key from %+v to %+v", pageKey, after)
 			}
 		})
 	}
@@ -424,9 +428,18 @@ func TestArtistAlbumsAndEvents(t *testing.T) {
 
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
-	if err := tt.Click("动态"); err != nil {
-		t.Fatal(err)
+	// The sidebar has a 动态 of its own now: aim at the artist tab by the
+	// spacing of the tabs beside it rather than by the ambiguous word.
+	hot, ok := tt.Find("热门")
+	if !ok {
+		t.Fatal("the artist tabs were missing")
 	}
+	latest, ok := tt.Find("最新")
+	if !ok {
+		t.Fatal("the artist tabs were missing")
+	}
+	slot := latest.X - hot.X
+	tt.ClickAt(hot.X+3*slot, hot.Y+hot.H/2)
 	tt.Frame()
 	if got := wait(t, events, "the events"); got != [2]int64{99, -1} {
 		t.Fatalf("events of %d before %d", got[0], got[1])

@@ -110,11 +110,14 @@ func (a *app) phoneView(c *ui.Context) {
 		}
 		a.phonePaneAnim = false
 		a.phoneMorph = phoneMorph{}
-		a.phoneGhostLive, a.phoneContentIn, a.phoneControlsIn = false, false, false
+		a.phoneGhostLive = false
+		a.phoneStaged, a.phonePullOpen, a.phoneClosingRides = false, false, false
 		a.phoneCoverRect, a.phonePlayerMoving = ui.Rect{}, false
 		a.phonePages(c, tr, false)
 	}
+	a.phoneDrawerView(c)
 	a.phoneAlbumComments(c.Key("album-comments-sheet"))
+	a.phoneEventComments(c.Key("event-comments-sheet"))
 	a.phoneTrackSheet(c.Key("track-actions-sheet"))
 	a.phoneProgramSheet(c.Key("program-sheet"))
 	a.phonePlaylistActionsSheet(c.Key("playlist-actions-sheet"))
@@ -166,10 +169,47 @@ func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covere
 	dock := ui.Column(c.Key("phone-dock")).Absolute().Left(left + inset).Right(right + inset).
 		Bottom(max(10, bottom-14)).Gap(phoneDockGap).AccessHidden(covered)
 	dock.Children(func() {
+		if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+			a.phoneSortBar(c)
+		}
 		if tr != nil {
 			a.phoneMiniPlayer(c, tr)
 		}
 		a.phoneTabBar(c.Key("phone-tabs"))
+	})
+}
+
+// phoneSortButton enters the playlist's sort session, where songs are
+// chosen and moved, and nothing reaches NetEase until Done.
+func (a *app) phoneSortButton(c *ui.Context) {
+	p := a.pal
+	b := ui.ButtonBase(c.Key("sort-playlist")).Height(32).PaddingX(12).Radius(16).Center().
+		Material(glass.Glass{Interactive: true, Tint: p.accent.Alpha(0.9)}).Label("排序歌单").
+		OnClick(func() { a.startSorting(a.route.id) })
+	b.Children(func() { ui.Text(c, "排序").FontSize(13).FontWeight(650).TextColor(p.onAccent) })
+}
+
+// phoneSortBar sits above the dock while sorting: it says what is chosen
+// and offers the one-step way to the end, for a song the finger cannot
+// carry that far.
+func (a *app) phoneSortBar(c *ui.Context) {
+	p := a.pal
+	s := &a.sorting
+	bar := ui.Row(c.Key("sort-bar")).Height(48).Shrink(0).PaddingX(14).Gap(10).Radius(16).AlignItems(ui.Center).
+		Material(glass.Glass{Tint: p.bg.Alpha(0.55)}).Shadow(0, 8, 24, -10, p.cardShade)
+	bar.Children(func() {
+		if s.track != 0 {
+			ui.Text(c, "已选 1 首").FontSize(13).FontWeight(650).TextColor(p.text)
+			ui.Spacer(c)
+			end := pillButton(c.Key("sort-to-end"), nil, "置底", p.hover.Over(p.bg), p.text).Height(34).PaddingX(14).Label("置底")
+			if s.sending {
+				end.Disabled(true).Opacity(0.4)
+			} else if end.Clicked() {
+				a.moveSortTrackToEnd()
+			}
+			return
+		}
+		ui.Text(c, "点歌选择要移动的歌曲").FontSize(12.5).TextColor(p.muted).Grow(1).SingleLine()
 	})
 }
 
@@ -298,6 +338,9 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 		shown = edgeShown(edge, a.underTop)
 		edge.Opacity(shown)
 	}
+	if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+		shown = 1
+	}
 	if title := a.phoneTitle(); title != "" && a.route.page != pageHome {
 		ui.Box(c).Absolute().Top(top).Left(56).Right(56).Height(44).Center().PassThrough().Children(func() {
 			ui.Text(c, title).FontSize(17).FontWeight(600).SingleLine().Opacity(shown)
@@ -307,22 +350,48 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 	if a.route.page == pageHome {
 		padding, gap = a.pagePadding(), 8
 	}
+	sorting := a.route.page == pagePlaylist && a.sortingFor(a.route.id)
 	ui.Row(c).Absolute().Top(top).Left(0).Right(0).Height(44).PaddingX(padding).Gap(gap).AlignItems(ui.Center).Children(func() {
-		if canBack {
+		if sorting {
+			cancel := ui.ButtonBase(c.Key("sort-cancel")).Height(36).PaddingX(6).Radius(18).Label("取消排序").OnClick(a.cancelSorting)
+			if a.sorting.sending {
+				cancel.Disabled(true).Opacity(0.4)
+			}
+			cancel.Children(func() { ui.Text(c, "取消").FontSize(15).TextColor(p.accent) })
+		} else if canBack {
 			a.phoneGlassButton(c.Key("back"), iconBack, "返回", a.back)
+		} else if a.route.page != pageHome {
+			// Every tab's root keeps the drawer within reach, as the
+			// home bar's does — mail doesn't wait on one page alone.
+			a.phoneAccountButton(c)
 		}
 		if a.route.page == pageHome {
 			a.phoneHomeBar(c)
 			return
 		}
 		ui.Spacer(c)
+		if sorting {
+			label := "完成"
+			if a.sorting.sending {
+				label = "保存中…"
+			}
+			done := ui.ButtonBase(c.Key("sort-done")).Height(36).PaddingX(6).Radius(18).Label("完成排序").OnClick(a.confirmSorting)
+			if a.sorting.sending {
+				done.Disabled(true).Opacity(0.4)
+			}
+			done.Children(func() { ui.Text(c, label).FontSize(15).FontWeight(650).TextColor(p.accent) })
+			return
+		}
 		switch a.route.page {
 		case pagePlaylist:
-			if a.playlists[a.route.id] != nil {
+			if pl := a.playlists[a.route.id]; pl != nil {
 				a.phoneGlassButton(c.Key("search-playlist"), iconSearch, "在歌单内搜索", func() {
 					a.phonePlaylistSearch, a.phonePlaylistEditing = true, true
 					a.ls().ScrollTo(0, ui.Start)
 				})
+				if a.canSortPlaylist(pl) {
+					a.phoneSortButton(c)
+				}
 			}
 		case pageLibrary:
 			a.phoneGlassButton(c.Key("settings"), iconSettings, "设置", a.openSettings)
@@ -354,6 +423,15 @@ func (a *app) phoneTitle() string {
 		return "播客"
 	case pageFeed:
 		return "动态"
+	case pageMessages:
+		if a.route.id != 0 {
+			if t := a.msgThreads[a.route.id]; t != nil && t.peer.Nickname != "" {
+				return t.peer.Nickname
+			}
+		}
+		return "消息"
+	case pageRelations:
+		return a.route.relation.title()
 	case pageLibrary:
 		return "我的"
 	case pageSettings:
@@ -367,6 +445,12 @@ func (a *app) phoneTitle() string {
 	case pageLocal:
 		return "本地音乐"
 	case pagePlaylist:
+		if a.sortingFor(a.route.id) {
+			if a.sorting.track != 0 {
+				return "已选 1 首"
+			}
+			return "排序"
+		}
 		if pl := a.playlists[a.route.id]; pl != nil {
 			return pl.Name
 		}
@@ -845,6 +929,10 @@ func (a *app) openPhonePlayer() {
 	a.phoneSearchEditing, a.phonePlaylistEditing = false, false
 	a.phoneDetails = false
 	a.phoneSheet = phoneSheetClosed
+	// A tap opens the player staged: its inside shows in groups on the
+	// morph's spring. A pull that crosses the fold opens it riding the
+	// finger, which the drag machinery sees to.
+	a.phoneStaged = a.phoneMiniAxis == 0 && a.phoneSheetAxis == 0
 	a.nowPlaying = true
 }
 
@@ -966,9 +1054,11 @@ func (a *app) phoneMiniDrag(c *ui.Context, key string, e ui.Element) {
 				travel := a.phoneMorphTravel(c)
 				if a.nowPlaying && phonePullCommits(a.phoneOpenPull, -vy, travel) {
 					a.phoneMorph.aim(1, c.Now(), -vy/travel)
+					a.phonePullOpen = true
 					mygo.Haptics.Light()
 				} else if a.nowPlaying {
 					a.phoneClosing = true
+					a.phoneClosingRides = true
 					a.phoneMorph.aim(0, c.Now(), -vy/travel)
 				}
 			case phoneAxisX:
@@ -983,6 +1073,7 @@ func (a *app) phoneMiniDrag(c *ui.Context, key string, e ui.Element) {
 			}
 		} else if a.phoneMiniAxis == phoneAxisY && a.nowPlaying && !a.phoneClosing {
 			a.phoneClosing = true
+			a.phoneClosingRides = true
 			a.phoneMorph.aim(0, c.Now(), 0)
 		}
 		// The press's own click lands on a later build; a drag's is no tap.
@@ -1053,11 +1144,15 @@ func phoneMarqueeOffset(now, start time.Time, overflow float32) (off float32, wa
 // and asks for no frames.
 func (a *app) phoneMarquee(c *ui.Context, title string) {
 	const size, weight = 15, 600
-	layout := ui.ShapeText(title, ui.Font{Size: size, Weight: weight}, 0)
-	tw, th := layout.Size()
-	if a.phoneMarqueeTitle != title {
+	// Shaped once per title: this runs on every build of the mini player,
+	// and the morph asks for dozens of builds a second.
+	layout := a.phoneMarqueeLayout
+	if layout == nil || a.phoneMarqueeTitle != title {
+		layout = ui.ShapeText(title, ui.Font{Size: size, Weight: weight}, 0)
+		a.phoneMarqueeLayout = layout
 		a.phoneMarqueeTitle, a.phoneMarqueeAt = title, c.Now()
 	}
+	tw, th := layout.Size()
 	start := a.phoneMarqueeAt
 	ui.Box(c.Key("mini-title")).Height(th).MinWidth(0).Label(title).Draw(func(p *ui.Painter, r ui.Rect) {
 		if tw <= r.W+0.5 || a.nowPlaying || a.phonePlayerMoving {
@@ -1375,6 +1470,12 @@ func phoneOptionDivider(c *ui.Context, fg ui.Color) {
 const phonePanelMaxWidth, phonePanelSidePad = 560, 14
 
 func (a *app) phoneBottomSheet(c *ui.Context, title string, heightLimit float32, playbackColors bool, dismiss, leading, header, body func()) {
+	a.phoneBottomSheetKeyed(c, title, title, heightLimit, playbackColors, dismiss, leading, header, body)
+}
+
+// phoneBottomSheetKeyed is phoneBottomSheet with a drag identity apart from
+// its visible title, so two sheets both called 评论 do not share a pull.
+func (a *app) phoneBottomSheetKeyed(c *ui.Context, dragKey, title string, heightLimit float32, playbackColors bool, dismiss, leading, header, body func()) {
 	width, height := c.Size()
 	top, right, bottom, left := phoneSafeArea(c)
 	room := max(0, width-left-right)
@@ -1401,13 +1502,13 @@ func (a *app) phoneBottomSheet(c *ui.Context, title string, heightLimit float32,
 	}
 	callerDismiss := dismiss
 	dismiss = func() {
-		delete(a.phoneSheetDrags, title)
+		delete(a.phoneSheetDrags, dragKey)
 		callerDismiss()
 	}
-	drag := a.phoneSheetDrags[title]
+	drag := a.phoneSheetDrags[dragKey]
 	if drag == nil {
 		drag = &phoneSheetDrag{}
-		a.phoneSheetDrags[title] = drag
+		a.phoneSheetDrags[dragKey] = drag
 	}
 	open := true
 	requestClose := func() { drag.closing = true }

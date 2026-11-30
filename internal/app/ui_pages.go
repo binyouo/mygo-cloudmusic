@@ -367,7 +367,22 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 						a.toggleSaved(*pl)
 					}
 				}
-				if mine := a.editable(pl.ID); mine != nil {
+				if !a.phone {
+					switch {
+					case a.sortingFor(pl.ID):
+						if pillButton(c.Key("sort-cancel"), nil, "取消", p.hover.Over(p.bg), p.text).Label("取消排序").Clicked() {
+							a.cancelSorting()
+						}
+						if pillButton(c.Key("sort-done"), nil, "完成", p.accent, p.onAccent).Label("完成排序").Clicked() {
+							a.confirmSorting()
+						}
+					case a.canSortPlaylist(pl):
+						if pillButton(c.Key("sort"), iconGrip, "排序", p.hover.Over(p.bg), p.text).Label("排序歌单").Clicked() {
+							a.startSorting(pl.ID)
+						}
+					}
+				}
+				if mine := a.editable(pl.ID); mine != nil && !a.sortingFor(pl.ID) {
 					if a.phone {
 						a.phonePlaylistActions(c.Key("more"), mine)
 					} else {
@@ -423,7 +438,25 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 		count = len(indices)
 	}
 	rows := count + 1 + len(footer)
-	list := ui.List(c.Key(a.route), a.ls(), rows, func(i int) {
+	listState := a.ls()
+	listState.Reorder, listState.ReorderFrom = nil, nil
+	if pid != 0 && a.sortingFor(pid) && a.sorting.track != 0 && !a.sorting.sending {
+		if pl := a.playlists[pid]; a.canReorderPlaylist(pl, indices) {
+			selected := a.sorting.track
+			listState.Reorder = func(rows []int, to int) { a.reorderPlaylistRows(pid, rows, to, count) }
+			listState.ReorderFrom = func(row int) bool {
+				if row <= 0 || row > count {
+					return false
+				}
+				i := row - 1
+				if indices != nil {
+					i = indices[i]
+				}
+				return tracks[i].ID == selected
+			}
+		}
+	}
+	list := ui.List(c.Key(a.route), listState, rows, func(i int) {
 		if i == 0 {
 			ui.Column(c).Children(func() {
 				a.startMark(c)
@@ -450,6 +483,8 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 		}
 		tr := &tracks[i]
 		playing := cur != nil && cur.ID == tr.ID
+		sorting := pid != 0 && a.sortingFor(pid)
+		selected := sorting && a.sorting.track == tr.ID
 		row := ui.ButtonBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		textAt := float32(12 + 26 + 14)
 		if a.phone {
@@ -460,8 +495,12 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 			if covers {
 				textAt = 12 + 44 + 14
 			}
+			if sorting {
+				// The selection circle and its gap sit before the cover.
+				textAt += 22 + 14
+			}
 		}
-		if !a.phone {
+		if !a.phone && !sorting {
 			row.ContextMenu(a.songItems(tr, pid))
 		}
 		hovered := row.Hovered()
@@ -469,6 +508,8 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 		switch {
 		case a.phone && row.Pressed():
 			bg = p.press
+		case selected:
+			bg = p.accent.Alpha(0.12)
 		case playing && !a.phone:
 			bg = p.accent.Alpha(0.09)
 		case hovered:
@@ -483,6 +524,9 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 			row.Opacity(0.42)
 		}
 		row.Children(func() {
+			if sorting {
+				a.sortCheck(c, selected)
+			}
 			if a.phone {
 				ui.Box(c).Absolute().Left(textAt).Right(-8).Bottom(0).Height(1).Background(p.hairline)
 				if covers {
@@ -520,7 +564,7 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 			}
 			ui.Column(c).Grow(3).Basis(0).MinWidth(0).Gap(3).Children(func() {
 				name := p.text
-				if playing {
+				if playing || selected {
 					name = p.accent
 				}
 				spans := []ui.Span{{Text: tr.Name, Weight: 500, Color: name}}
@@ -571,21 +615,34 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 					}
 				})
 			}
-			// A liked song's heart shows; on the desktop the others' as the
-			// pointer is on them, on the phone only when already liked.
-			ui.Box(c).Size(32, 32).Center().Children(func() {
-				if tr.LocalPath == "" && (a.liked[tr.ID] || (!a.phone && hovered)) {
-					a.likeButton(c.Key("like"), tr, 15, p.muted)
+			if sorting {
+				if !a.phone {
+					ui.Text(c, clock(tr.Length())).FontSize(12.5).FontFeatures("tnum").TextColor(p.faint).Width(44).TextAlign(ui.End)
 				}
-			})
-			if a.phone {
-				a.phoneTrackActions(c.Key("song-actions"), tr, pid, p.muted)
+				ui.Box(c).Size(30, 44).Center().Children(func() {
+					if selected {
+						ui.Icon(c, iconGrip).Size(18, 18).TextColor(p.accent)
+					}
+				})
 			} else {
-				ui.Text(c, clock(tr.Length())).FontSize(12.5).FontFeatures("tnum").TextColor(p.faint).Width(44).TextAlign(ui.End)
+				// A liked song's heart shows; on the desktop the others' as the
+				// pointer is on them, on the phone only when already liked.
+				ui.Box(c).Size(32, 32).Center().Children(func() {
+					if tr.LocalPath == "" && (a.liked[tr.ID] || (!a.phone && hovered)) {
+						a.likeButton(c.Key("like"), tr, 15, p.muted)
+					}
+				})
+				if a.phone {
+					a.phoneTrackActions(c.Key("song-actions"), tr, pid, p.muted)
+				} else {
+					ui.Text(c, clock(tr.Length())).FontSize(12.5).FontFeatures("tnum").TextColor(p.faint).Width(44).TextAlign(ui.End)
+				}
 			}
 		})
 		if row.Clicked() {
-			if pid != 0 {
+			if sorting {
+				a.toggleSortTrack(pid, tr.ID)
+			} else if pid != 0 {
 				a.phonePlaylistEditing = false
 				a.playPlaylist(a.playlists[pid], tr.ID, a.pl.Shuffle())
 			} else {

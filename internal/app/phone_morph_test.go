@@ -150,6 +150,52 @@ func TestPhonePlayerMorphRevealsMiniPlayer(t *testing.T) {
 	}
 }
 
+// The cover ghost keeps flying while the sheet closes in paint-only
+// frames; it used to stay frozen at its open spot, its Draw asking for
+// no frames of its own.
+func TestPhoneCoverGhostClose(t *testing.T) {
+	a, tt := morphTestApp()
+	tapPhone(t, tt, "打开正在播放")
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	cover := a.phoneCoverRect
+	if cover.W <= 0 {
+		t.Fatal("the open player has no cover bounds")
+	}
+	a.startPhoneClose()
+	tt.Frame()
+	// Paint-only frames only: Frame would build the view and hide the bug.
+	for elapsed := 16 * time.Millisecond; elapsed <= 208*time.Millisecond; elapsed += 16 * time.Millisecond {
+		tt.Advance(16 * time.Millisecond)
+	}
+	img := tt.Image()
+	sx, sy := float32(img.Bounds().Dx())/390, float32(img.Bounds().Dy())/844
+	x, y := int((cover.X+cover.W/2)*sx), int((cover.Y+cover.H/2)*sy)
+	r, g, b, _ := img.At(x, y).RGBA()
+	t.Logf("cover center (%d, %d): #%04x%04x%04x", x, y, r>>8, g>>8, b>>8)
+	if r < 45000 || g < 45000 || b < 45000 {
+		t.Fatalf("the cover ghost stayed at its open spot: pixel %d, %d is #%04x%04x%04x", x, y, r>>8, g>>8, b>>8)
+	}
+}
+
+// The close finishes where the sheet lands on the capsule, not where the
+// spring's dip past it settles; it used to hold the page dead until the
+// settle, a third of a second after the cover had landed.
+func TestPhoneCloseLandsOnCapsule(t *testing.T) {
+	a, tt := morphTestApp()
+	tapPhone(t, tt, "打开正在播放")
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	a.startPhoneClose()
+	tt.Frame()
+	for i := 0; i < 15; i++ {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.nowPlaying {
+		t.Fatal("the player stayed open past the landing, waiting on the spring's settle")
+	}
+}
+
 // With NM_FRAMES set, saves the living backdrop, the sheet's open and
 // close morphs, and the cover's shadow in both modes, to look at.
 func TestPhoneMorphFrames(t *testing.T) {

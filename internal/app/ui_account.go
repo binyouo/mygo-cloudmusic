@@ -139,7 +139,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.artists, a.albums, a.users, a.podcasts = map[int64]*artistData{}, map[int64]*albumData{}, map[int64]*userData{}, map[int64]*podcastData{}
 	a.podcastTab = &podcastTab{}
 	a.searches = map[route]*searchData{}
-	a.msgs, a.chats = convsState{}, map[int64]*chatState{}
+	a.clearSocial()
 	a.load(a.route)
 	a.loadHome()
 	if prof == nil {
@@ -147,6 +147,8 @@ func (a *app) signedIn(prof *netease.Profile) {
 	}
 	a.loadLiked(prof.UserID)
 	a.loadMine(prof.UserID)
+	a.loadConversations(false)
+	a.loadMessageCounts()
 }
 
 func (a *app) openLogin() {

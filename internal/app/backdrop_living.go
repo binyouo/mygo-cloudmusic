@@ -40,7 +40,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	d := cover(rot(p+vec2(0.1*sin(t*0.09+1.0), -0.2), 4.2+t*0.03) / 1.9)
 	col := a*0.5 + b*0.3 + d*0.2
 	l := dot(col, vec3(0.2126, 0.7152, 0.0722))
-	col = mix(vec3(l), col, 0.92) * 0.82
+	col = mix(vec3(l), col, 0.95) * 0.9
 	return vec4(clamp(col, 0.0, 1.0), 1)
 }
 `
@@ -62,15 +62,18 @@ func drawLivingBackdrop(p *ui.Painter, r ui.Rect, art *artwork, clock float32) {
 // foot.
 func drawVibrancy(p *ui.Painter, r ui.Rect, phone bool) {
 	if phone {
-		// The artwork keeps its color near the cover. A cooler shade
-		// behind the controls keeps it legible with very bright covers.
-		ink := ui.Hex("#101016")
+		// MediaCoreUI's LiveColorAdjustmentsLayer: black −54% at the very
+		// top for the status bar and the grabber, clear by a fifth of the
+		// way down so the cover keeps its color, and a moderate shade at
+		// the foot for the controls, whose glass carries the rest.
 		p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-			{Color: ink.Alpha(0.60), At: 0},
-			{Color: ink.Alpha(0.32), At: 0.20},
-			{Color: ink.Alpha(0.43), At: 0.50},
-			{Color: ink.Alpha(0.78), At: 0.76},
-			{Color: ink.Alpha(0.98), At: 1},
+			{Color: ui.RGBA(0, 0, 0, 0.54), At: 0},
+			{Color: ui.RGBA(0, 0, 0, 0.30), At: 0.07},
+			{Color: ui.RGBA(0, 0, 0, 0.10), At: 0.14},
+			{Color: ui.RGBA(0, 0, 0, 0), At: 0.20},
+			{Color: ui.RGBA(0, 0, 0, 0.10), At: 0.58},
+			{Color: ui.RGBA(0, 0, 0, 0.28), At: 0.84},
+			{Color: ui.RGBA(0, 0, 0, 0.42), At: 1},
 		}}, 0)
 		return
 	}

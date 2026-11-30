@@ -405,6 +405,13 @@ func (rt *engine) cancelTouch() {
 	if !was.waiting {
 		rt.cancelPress()
 	}
+	// The finger may have been dragging a value, as a list's row: the drag
+	// goes with the press it began, or its copy would stay stuck on screen
+	// with no pointer left to drop it.
+	if d := rt.drag; d != nil && !d.native {
+		d.canceled = true
+		rt.dragEnd()
+	}
 	rt.requestFrame()
 }
 

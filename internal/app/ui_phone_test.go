@@ -553,11 +553,14 @@ func TestPhoneTabsRestoreDetail(t *testing.T) {
 	a := newTestApp()
 	a.phone = true
 	tt := ui.NewTester(a.view, 390, 780)
-	for _, label := range []string{"我的", "本地音乐", "播客", "我的"} {
+	for _, label := range []string{"我的", "本地音乐"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// A pushed page hides the dock: the tab switch is the app's.
+	a.switchPhoneTab(pagePodcasts)
+	a.switchPhoneTab(pageLibrary)
 	if a.route.page != pageLocal || a.phoneTab != pageLibrary {
 		t.Fatalf("reopened tab = %v, page = %v", a.phoneTab, a.route.page)
 	}
@@ -1339,7 +1342,8 @@ func TestPhoneHomeCards(t *testing.T) {
 	if a.route.page != pageDaily {
 		t.Fatalf("the daily card opened %v", a.route)
 	}
-	tapPhone(t, tt, "推荐")
+	a.back()
+	tt.Frame()
 	tapPhone(t, tt, "私人FM")
 	if a.route.page != pageFM {
 		t.Fatalf("the FM card opened %v", a.route)
@@ -1766,10 +1770,12 @@ func TestPhoneTabRetapPopsToRoot(t *testing.T) {
 	tt.Frame()
 	a.open(route{page: pagePlaylist, id: 42})
 	tt.Frame()
-	tapPhone(t, tt, "我的")
+	// A pushed page hides the dock: the re-tap arrives through the app.
+	a.switchPhoneTab(pageLibrary)
 	if a.route.page != pageLibrary || len(a.history) != 0 {
 		t.Fatalf("re-tapping the tab left %v with %d pages of history", a.route, len(a.history))
 	}
+	tt.Frame()
 	tapPhone(t, tt, "我的")
 	if a.route != (route{page: pageLibrary}) {
 		t.Fatalf("re-tapping at the root changed the route to %v", a.route)

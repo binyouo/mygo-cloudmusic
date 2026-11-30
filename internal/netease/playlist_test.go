@@ -113,3 +113,46 @@ func TestPlaylistInitialBatchOrderAndFailure(t *testing.T) {
 		}
 	}
 }
+
+// A reorder sends every ID once, in order, as an update rather than an immediate add or delete.
+func TestUpdatePlaylistOrderRequest(t *testing.T) {
+	oldClient, oldTransport := httpClient, http.DefaultTransport
+	defer func() { httpClient, http.DefaultTransport = oldClient, oldTransport }()
+	jar, _ := cookiejar.New(nil)
+	var data map[string]any
+	transport := playlistTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/eapi/playlist/manipulate/tracks" {
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := hex.DecodeString(r.Form.Get("params"))
+		if err != nil || len(sealed)%aes.BlockSize != 0 {
+			t.Fatal("invalid encrypted request")
+		}
+		block, _ := aes.NewCipher([]byte(eapiKey))
+		plain := make([]byte, len(sealed))
+		for i := 0; i < len(sealed); i += aes.BlockSize {
+			block.Decrypt(plain[i:i+aes.BlockSize], sealed[i:i+aes.BlockSize])
+		}
+		parts := strings.Split(string(plain), "-36cd479b6b5-")
+		if len(parts) != 3 || parts[0] != "/api/playlist/manipulate/tracks" {
+			t.Fatal("invalid signed request")
+		}
+		if err := json.Unmarshal([]byte(parts[1]), &data); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":200}`)), Header: make(http.Header)}, nil
+	})
+	httpClient, http.DefaultTransport = &http.Client{Jar: jar, Transport: transport}, transport
+	if err := UpdatePlaylistOrder(42, 3, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if data["op"] != "update" || data["pid"] != "42" || data["trackIds"] != "[3,1,2]" {
+		t.Fatalf("reorder request %#v", data)
+	}
+	if _, ok := data["imme"]; ok {
+		t.Error("a full-order update was marked immediate")
+	}
+}

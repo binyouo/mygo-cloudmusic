@@ -157,6 +157,41 @@ func TestTapCatchingBounceLetsItGo(t *testing.T) {
 	}
 }
 
+// A finger the system takes away ends the drag it began, so no copy stays
+// stuck over the list with no pointer left to drop it.
+func TestTouchCancelEndsDrag(t *testing.T) {
+	items := []string{"a", "b", "c", "d"}
+	var moves [][]int
+	s := ListState{Reorder: func(rows []int, to int) {
+		moves = append(moves, append(append([]int{}, rows...), to))
+	}}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, len(items), func(i int) {
+			coreText(c, items[i]).Padding(8)
+		}).Grow(1)
+	}, 300, 400)
+	tt.Frame()
+	b, _ := tt.Find("b")
+	d, _ := tt.Find("d")
+	tt.FingerDown(b.X, b.Y+b.H/2)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	tt.FingerMove(b.X, b.Y+b.H/2+10)
+	tt.FingerMove(d.X, d.Y+d.H)
+	tt.Frame()
+	if tt.rt.drag == nil {
+		t.Fatal("the row did not drag")
+	}
+	tt.FingerCancel()
+	tt.Frame()
+	if tt.rt.drag != nil {
+		t.Fatalf("the drag outlived its finger: %+v", tt.rt.drag)
+	}
+	if len(moves) != 0 {
+		t.Errorf("a canceled drag moved rows: %v", moves)
+	}
+}
+
 // Something else in the place of what pulled to refresh doesn't refresh it, as
 // two tabs at the same place of the tree.
 func TestPullToRefreshGoesWithIt(t *testing.T) {
