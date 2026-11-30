@@ -8,3 +8,6 @@ mygo_windows_*.syso
 /AGENTS.md
 /docs/ryugi/
 /.ryugi/
+/.archify/
+/.artideck/
+.DS_Store
