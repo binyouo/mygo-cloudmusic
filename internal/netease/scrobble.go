@@ -13,7 +13,7 @@ import (
 
 var scrobbleClient = map[string]string{"os": "osx", "appver": "3.1.10.5100", "osver": "15.5", "channel": "netease"}
 
-const scrobbleUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36 NeteaseMusicDesktop/3.1.10.5100"
+const scrobbleUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
 // ScrobbleStart records a song as recently played when playback starts.
 func ScrobbleStart(id, sourceID int64) error {
@@ -43,11 +43,14 @@ func prepareScrobble(id, sourceID int64, played time.Duration, source string, st
 	if id <= 0 {
 		return nil, fmt.Errorf("netease: scrobble: no song")
 	}
-	if sourceID == 0 {
-		sourceID = id
-	}
 	if source == "" {
 		source = "list"
+	}
+	sourceText := ""
+	content := ""
+	if sourceID > 0 {
+		sourceText = strconv.FormatInt(sourceID, 10)
+		content = fmt.Sprintf("id=%d", sourceID)
 	}
 	seconds := int(played / time.Second)
 	if seconds < 0 {
@@ -58,18 +61,18 @@ func prepareScrobble(id, sourceID int64, played time.Duration, source string, st
 		"download":    0,
 		"end":         "playend",
 		"id":          id,
-		"sourceId":    strconv.FormatInt(sourceID, 10),
+		"sourceId":    sourceText,
 		"time":        seconds,
 		"type":        "song",
 		"wifi":        0,
 		"source":      source,
 		"mainsite":    "1",
 		"mainsiteWeb": "1",
-		"content":     fmt.Sprintf("id=%d", sourceID),
+		"content":     content,
 	}
 	if start {
 		action = "startplay"
-		detail = map[string]any{"id": id, "type": "song", "mainsite": "1", "mainsiteWeb": "1", "content": fmt.Sprintf("id=%d", sourceID)}
+		detail = map[string]any{"id": id, "type": "song", "mainsite": "1", "mainsiteWeb": "1", "content": content}
 	}
 	logs, err := json.Marshal([]map[string]any{{"action": action, "json": detail}})
 	if err != nil {
@@ -99,23 +102,36 @@ func prepareScrobble(id, sourceID int64, played time.Duration, source string, st
 }
 
 // PlaybackReporter captures the login at the start of a playback, not when a
-// later goroutine happens to run. Never persist or log this closure's cookies.
-// A successful response is API acceptance, not proof of history ingestion.
-func PlaybackReporter(id int64) func(context.Context, time.Duration) error {
-	cookies := currentHTTPClient().Jar.Cookies(siteURL)
-	return func(ctx context.Context, played time.Duration) error {
-		// Match the desktop client's event order; do not send play if start fails.
-		for _, start := range []bool{true, false} {
-			send, err := prepareScrobble(id, id, played, "list", start, cookies)
-			if err != nil {
-				return err
-			}
-			if err := send(ctx); err != nil {
-				return err
-			}
-		}
-		return nil
+// later goroutine happens to run. Never persist or log its cookies. A
+// successful response is API acceptance, not proof of history ingestion.
+type PlaybackReporter struct {
+	id       int64
+	sourceID int64
+	source   string
+	cookies  []*http.Cookie
+}
+
+// NewPlaybackReporter binds one playback to the account signed in now.
+func NewPlaybackReporter(id, sourceID int64, source string) *PlaybackReporter {
+	return &PlaybackReporter{id: id, sourceID: sourceID, source: source, cookies: currentHTTPClient().Jar.Cookies(siteURL)}
+}
+
+// Start records that the playback began.
+func (r *PlaybackReporter) Start(ctx context.Context) error {
+	send, err := prepareScrobble(r.id, r.sourceID, 0, r.source, true, r.cookies)
+	if err != nil {
+		return err
 	}
+	return send(ctx)
+}
+
+// Play records the measured time heard when the playback counted as complete.
+func (r *PlaybackReporter) Play(ctx context.Context, played time.Duration) error {
+	send, err := prepareScrobble(r.id, r.sourceID, played, r.source, false, r.cookies)
+	if err != nil {
+		return err
+	}
+	return send(ctx)
 }
 
 // playbackError contains only safe diagnostics, never upstream bodies or cookies.

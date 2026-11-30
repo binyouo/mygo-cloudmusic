@@ -343,7 +343,7 @@ func (a *app) dailyPlayButton(c *ui.Context, songs []netease.Track, ours, playin
 		if ours {
 			a.pl.TogglePlay()
 		} else {
-			a.pl.PlayQueue(songs, 0)
+			a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
 		}
 	}
 }
@@ -377,7 +377,7 @@ func (a *app) dailyPicks(c *ui.Context, songs []netease.Track, ours bool) {
 				})
 			})
 			if row.Clicked() {
-				a.pl.PlayQueue(songs, i)
+				a.pl.PlayQueueFrom(songs, i, player.QueueSource{Kind: "recommend"})
 			}
 		}
 	})
@@ -493,9 +493,9 @@ func (a *app) dailyPage(c *ui.Context) {
 					if a.pl.Shuffle() {
 						a.pl.ToggleShuffle()
 					}
-					a.pl.PlayQueue(songs, 0)
+					a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
 				},
-				shuffle: func() { a.pl.PlayShuffled(songs) },
+				shuffle: func() { a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "recommend"}) },
 			}
 			if len(songs) > 0 {
 				d.cover = songs[0].Album.PicURL
@@ -523,10 +523,10 @@ func (a *app) dailyPage(c *ui.Context) {
 						if a.pl.Shuffle() {
 							a.pl.ToggleShuffle()
 						}
-						a.pl.PlayQueue(songs, 0)
+						a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
 					}
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
-						a.pl.PlayShuffled(songs)
+						a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "recommend"})
 					}
 				})
 			})

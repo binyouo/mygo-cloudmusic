@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 func (a *app) pagePadding() float32 {
@@ -440,8 +441,12 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 	rows := count + 1 + len(footer)
 	listState := a.ls()
 	listState.Reorder, listState.ReorderFrom = nil, nil
-	if pid != 0 && a.sortingFor(pid) && a.sorting.track != 0 && !a.sorting.sending {
-		if pl := a.playlists[pid]; a.canReorderPlaylist(pl, indices) {
+	if pid != 0 && a.canReorderPlaylist(a.playlists[pid], indices) {
+		// A sort session moves only the song chosen; outside one, a drag
+		// writes its order at once, as the desktop list always has.
+		if !a.sortingFor(pid) {
+			listState.Reorder = func(rows []int, to int) { a.reorderPlaylistRows(pid, rows, to, count) }
+		} else if a.sorting.track != 0 && !a.sorting.sending {
 			selected := a.sorting.track
 			listState.Reorder = func(rows []int, to int) { a.reorderPlaylistRows(pid, rows, to, count) }
 			listState.ReorderFrom = func(row int) bool {
@@ -646,7 +651,18 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 				a.phonePlaylistEditing = false
 				a.playPlaylist(a.playlists[pid], tr.ID, a.pl.Shuffle())
 			} else {
-				a.pl.PlayQueue(tracks, i)
+				source := player.QueueSource{}
+				switch a.route.page {
+				case pageAlbum:
+					source = player.QueueSource{Kind: "album", ID: a.route.id}
+				case pageArtist:
+					source = player.QueueSource{Kind: "artist", ID: a.route.id}
+				case pageDaily:
+					source = player.QueueSource{Kind: "recommend"}
+				case pageSearch:
+					source = player.QueueSource{Kind: "search"}
+				}
+				a.pl.PlayQueueFrom(tracks, i, source)
 			}
 		}
 	}).Grow(1).Padding(top+pageGap, a.pagePadding()-12, bottom+32, a.pagePadding()-12).ScrollbarInsets(top, 0, bottom, 0)

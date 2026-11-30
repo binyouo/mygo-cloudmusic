@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 // albumDetail loads an album from NetEase; tests replace it.
@@ -147,7 +148,7 @@ func (a *app) albumHeader(c *ui.Context, d *albumData) {
 					if a.pl.Shuffle() {
 						a.pl.ToggleShuffle()
 					}
-					a.pl.PlayQueue(al.Songs, 0)
+					a.pl.PlayQueueFrom(al.Songs, 0, player.QueueSource{Kind: "album", ID: al.ID})
 				}
 				icon, label, action := iconPlus, "收藏", "收藏专辑"
 				if d.activity != nil {

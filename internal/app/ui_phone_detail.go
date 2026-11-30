@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 // phoneDetail is what a phone detail page's header shows.
@@ -202,13 +203,13 @@ func (a *app) albumPhoneHeader(c *ui.Context, d *albumData) {
 			if a.pl.Shuffle() {
 				a.pl.ToggleShuffle()
 			}
-			a.pl.PlayQueue(al.Songs, 0)
+			a.pl.PlayQueueFrom(al.Songs, 0, player.QueueSource{Kind: "album", ID: al.ID})
 		},
 		shuffle: func() {
 			if !a.pl.Shuffle() {
 				a.pl.ToggleShuffle()
 			}
-			a.pl.PlayQueue(al.Songs, 0)
+			a.pl.PlayQueueFrom(al.Songs, 0, player.QueueSource{Kind: "album", ID: al.ID})
 		},
 		actions: func() {
 			icon, text, label := iconPlus, "收藏", "收藏专辑"
@@ -259,14 +260,14 @@ func (a *app) artistPhoneHeader(c *ui.Context, ar *netease.ArtistProfile, songs 
 			if a.pl.Shuffle() {
 				a.pl.ToggleShuffle()
 			}
-			a.pl.PlayQueue(songs, 0)
+			a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "artist", ID: ar.ID})
 		}).Children(func() {
 			ui.Icon(c, iconPlay).Size(22, 22)
 		})
 	})
 	ui.Row(c).Gap(8).Margin(14, 0, 0, 0).Children(func() {
 		if a.phonePill(c.Key("shuffle"), iconShuffle, "随机播放", "").Clicked() {
-			a.pl.PlayShuffled(songs)
+			a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "artist", ID: ar.ID})
 		}
 		icon, label := iconPlus, "关注"
 		if ar.Followed {

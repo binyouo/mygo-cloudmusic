@@ -1,6 +1,7 @@
 package player
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -148,5 +149,20 @@ func TestPlayNextReplacesPreparation(t *testing.T) {
 	next(t, posts)
 	if p.nextJob.id != 3 || !p.nextJob.ready {
 		t.Fatal("the chosen successor was lost")
+	}
+}
+
+// The queue keeps the container it was played from for listening history.
+func TestQueueSourceFollowsPlayQueue(t *testing.T) {
+	old := openTrack
+	openTrack = func(*Player, netease.Track, string) (*netease.Stream, stream, error) {
+		return nil, nil, errors.New("offline test")
+	}
+	defer func() { openTrack = old }()
+	p := &Player{at: -1, post: func(func()) {}}
+	source := QueueSource{Kind: "list", ID: 123}
+	p.PlayQueueFrom([]netease.Track{{ID: 7, Duration: 120000}}, 0, source)
+	if p.Source() != source {
+		t.Fatalf("source %+v", p.Source())
 	}
 }

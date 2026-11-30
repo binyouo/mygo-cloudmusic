@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 // artistLinks shows a track's artists as its credits read, each a link to
@@ -379,10 +380,10 @@ func (a *app) artistHeader(c *ui.Context, d *artistData) {
 						if a.pl.Shuffle() {
 							a.pl.ToggleShuffle()
 						}
-						a.pl.PlayQueue(songs, 0)
+						a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "artist", ID: ar.ID})
 					}
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
-						a.pl.PlayShuffled(songs)
+						a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "artist", ID: ar.ID})
 					}
 					icon, label := iconPlus, "关注"
 					if ar.Followed {

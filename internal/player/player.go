@@ -26,6 +26,13 @@ const (
 	RepeatOne
 )
 
+// QueueSource is the container a queue was played from, for listening
+// history. ID is zero when the source has no stable container ID.
+type QueueSource struct {
+	Kind string
+	ID   int64
+}
+
 // Player plays a queue of tracks. Its methods run on the main thread;
 // loading happens on goroutines, whose results post brings back there.
 type Player struct {
@@ -54,6 +61,7 @@ type Player struct {
 	queue   []netease.Track
 	order   []int // the queue's indices in play order: shuffled or not
 	at      int   // where in order the current track is, -1 for none
+	source  QueueSource
 	shuffle bool
 	repeat  RepeatMode
 	volume  float64
@@ -190,25 +198,36 @@ func (p *Player) ended() {
 
 // PlayQueue replaces the queue with tracks and plays the one at start.
 func (p *Player) PlayQueue(tracks []netease.Track, start int) {
-	p.playQueue(tracks, max(start, 0))
+	p.PlayQueueFrom(tracks, start, QueueSource{})
+}
+
+// PlayQueueFrom is PlayQueue with the container the tracks were played from.
+func (p *Player) PlayQueueFrom(tracks []netease.Track, start int, source QueueSource) {
+	p.playQueue(tracks, max(start, 0), source)
 }
 
 // PlayShuffled starts a list on any song, rather than pinning its first song.
 func (p *Player) PlayShuffled(tracks []netease.Track) {
+	p.PlayShuffledFrom(tracks, QueueSource{})
+}
+
+// PlayShuffledFrom is PlayShuffled with the container the tracks were played from.
+func (p *Player) PlayShuffledFrom(tracks []netease.Track, source QueueSource) {
 	if len(tracks) == 0 {
 		return
 	}
 	p.shuffle = true
-	p.playQueue(tracks, -1)
+	p.playQueue(tracks, -1, source)
 }
 
 // A negative start lets shuffle choose the first song as well.
-func (p *Player) playQueue(tracks []netease.Track, start int) {
+func (p *Player) playQueue(tracks []netease.Track, start int, source QueueSource) {
 	if len(tracks) == 0 {
 		return
 	}
 	p.endRadio()
 	start = min(start, len(tracks)-1)
+	p.source = source
 	p.queue = append([]netease.Track(nil), tracks...)
 	p.order = make([]int, len(p.queue))
 	for i := range p.order {
@@ -231,7 +250,7 @@ func (p *Player) PlayRadio(name string, tracks []netease.Track, feed func(got fu
 	}
 	shuffle := p.shuffle
 	p.shuffle = false
-	p.PlayQueue(tracks, 0)
+	p.PlayQueueFrom(tracks, 0, QueueSource{Kind: "recommend"})
 	p.shuffle = shuffle
 	p.AttachRadio(name, feed)
 }
@@ -244,6 +263,7 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 		return
 	}
 	p.queue, p.order, p.at = []netease.Track{*p.track}, []int{0}, 0
+	p.source = QueueSource{Kind: "recommend"}
 	p.appendTracks(tracks)
 	p.AttachRadio(name, feed)
 }
@@ -252,6 +272,9 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 // as after restoring a session that played it.
 func (p *Player) AttachRadio(name string, feed func(got func([]netease.Track))) {
 	p.endRadio()
+	if p.source.Kind == "" {
+		p.source = QueueSource{Kind: "recommend"}
+	}
 	p.radio, p.feed = name, feed
 	p.refill()
 	p.prepareNext()
@@ -291,6 +314,9 @@ func (p *Player) endRadio() {
 
 // Radio returns the name of the radio playing, or "".
 func (p *Player) Radio() string { return p.radio }
+
+// Source returns the container the current queue was played from.
+func (p *Player) Source() QueueSource { return p.source }
 
 // refill asks the radio for more once the queue is near its end.
 func (p *Player) refill() {
@@ -938,6 +964,7 @@ type Session struct {
 	Repeat   RepeatMode      `json:"repeat"`
 	Position int64           `json:"position"` // milliseconds
 	Radio    string          `json:"radio,omitempty"`
+	Source   QueueSource     `json:"source,omitempty"`
 }
 
 // Session returns where playback is, or false with nothing queued.
@@ -953,6 +980,7 @@ func (p *Player) Session() (Session, bool) {
 		Repeat:   p.repeat,
 		Position: p.Position().Milliseconds(),
 		Radio:    p.radio,
+		Source:   p.source,
 	}, true
 }
 
@@ -971,6 +999,7 @@ func (p *Player) Restore(s Session) {
 		seen[i] = true
 	}
 	p.queue, p.order = s.Queue, s.Order
+	p.source = s.Source
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond)
 }

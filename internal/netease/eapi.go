@@ -105,7 +105,7 @@ func eapiPostWithJar(ctx context.Context, path string, data map[string]any, out 
 	}
 	for _, c := range cookies {
 		switch c.Name {
-		case "MUSIC_U", "NMTID":
+		case "MUSIC_U", "MUSIC_A", "NMTID":
 			header[c.Name] = c.Value
 		case "__csrf":
 			header["__csrf"] = c.Value

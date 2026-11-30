@@ -331,7 +331,7 @@ func TestMessagesFrames(t *testing.T) {
 		save("phone-thread"+suffix+".png", a, 390, 844, dark)
 
 		a = setup(true)
-		a.phoneDrawer = true
+		a.phoneDrawer = ui.Point{X: phoneDrawerWidth(390)}
 		save("phone-drawer"+suffix+".png", a, 390, 844, dark)
 
 		a = setup(true)
@@ -615,7 +615,7 @@ func TestMessageEntriesUseMessageCenterName(t *testing.T) {
 	a.settings = defaultSettings()
 	a.phone = true
 	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
-	a.phoneDrawer = true
+	a.phoneDrawer = ui.Point{X: phoneDrawerWidth(390)}
 	a.msgPage.loaded = true
 	tt = ui.NewTester(a.view, 390, 844)
 	tt.Frame()

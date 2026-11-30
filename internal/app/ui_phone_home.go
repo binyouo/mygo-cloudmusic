@@ -73,12 +73,14 @@ func (a *app) phoneAccountButton(c *ui.Context) {
 				Background(ui.RGB(250, 80, 78)).Border(2, p.bg).Label("有未读消息")
 		}
 	})
+	// The avatar opens the drawer, as a swipe from a tab's root does.
+	winW, _ := c.Size()
 	account.OnClick(func() {
 		if a.profile == nil {
 			a.openLogin()
-		} else {
-			a.phoneDrawer = true
+			return
 		}
+		a.openPhoneDrawer(winW)
 	})
 }
 

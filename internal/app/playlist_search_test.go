@@ -295,6 +295,9 @@ func TestPlaylistPlayGrowsToCompleteQueue(t *testing.T) {
 	if a.pl.Current() == nil || a.pl.Current().ID != 1 || len(a.pl.Queue()) != 1 {
 		t.Fatal("a chosen song waited for the rest of the playlist")
 	}
+	if source := a.pl.Source(); source.Kind != "list" || source.ID != p.ID {
+		t.Fatalf("playback source %+v", source)
+	}
 	d := a.remainingPlaylist(p)
 	a.playlistSongsLoaded(d, 2, []netease.Track{{ID: 2, Name: "二", LocalPath: "/missing/music.wav"}}, nil)
 	order, at := a.pl.PlayOrder()

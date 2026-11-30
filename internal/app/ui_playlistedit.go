@@ -80,6 +80,24 @@ type playlistSortCommit struct {
 	pl      *netease.Playlist
 }
 
+// playlistOrderWriter serializes one playlist's order writes. While one
+// request is away, local edits go on; the next write reads the order then
+// current, so only the newest order need reach NetEase.
+type playlistOrderWriter struct {
+	pid     int64
+	pl      *netease.Playlist
+	profile *netease.Profile
+	base    playlistOrder // the newest order NetEase confirmed
+	sent    playlistOrder // the order whose answer is due
+	running bool
+}
+
+// playlistOrderCommit is one whole-order write whose answer is due.
+type playlistOrderCommit struct {
+	writer *playlistOrderWriter
+	sent   playlistOrder
+}
+
 // playlistOrderIDs returns the full order of pl. Test fixtures and early
 // sidebar copies can have only their songs; then those are all the IDs
 // known.
@@ -191,6 +209,18 @@ func playlistOrderMove(pl *netease.Playlist, from, target int) (before, after pl
 func applyPlaylistOrder(pl *netease.Playlist, order playlistOrder) {
 	writePlaylistOrderIDs(pl, order.ids)
 	pl.Tracks = slices.Clone(order.tracks)
+}
+
+func samePlaylistOrder(pl *netease.Playlist, order playlistOrder) bool {
+	if !slices.Equal(playlistOrderIDs(pl), order.ids) || len(pl.Tracks) != len(order.tracks) {
+		return false
+	}
+	for i, tr := range pl.Tracks {
+		if tr.ID != order.tracks[i].ID {
+			return false
+		}
+	}
+	return true
 }
 
 // sortCheck draws the circle that selects a song in a sort session.
@@ -355,7 +385,7 @@ func (a *app) moveSortTrackToEnd() {
 // reorderPlaylistRows translates the list's rows, whose first is the
 // playlist header and whose last is its loading footer, to visible songs.
 func (a *app) reorderPlaylistRows(pid int64, rows []int, to, count int) {
-	if !a.sortingFor(pid) || a.sorting.sending || len(rows) != 1 {
+	if len(rows) != 1 {
 		return
 	}
 	row := rows[0]
@@ -366,23 +396,87 @@ func (a *app) reorderPlaylistRows(pid int64, rows []int, to, count int) {
 	a.reorderPlaylist(pid, row-1, target)
 }
 
-// reorderPlaylist moves a song in the session's draft. It reaches NetEase
-// only when confirmSorting sends the whole order.
+// reorderPlaylist moves a song at once. Its whole-order writes run one at
+// a time and coalesce while the listener drags on, so an older answer can
+// never overwrite a newer order.
 func (a *app) reorderPlaylist(pid int64, from, target int) {
-	s := &a.sorting
-	if !s.on || s.pid != pid || s.sending {
-		return
-	}
 	pl := a.playlists[pid]
 	if pl == nil || !a.canReorderPlaylist(pl, nil) {
 		return
 	}
-	_, after, ok := playlistOrderMove(pl, from, target)
+	before, after, ok := playlistOrderMove(pl, from, target)
 	if !ok {
 		return
 	}
 	applyPlaylistOrder(pl, after)
-	s.dirty = true
+	// A sort session stages its order: Done sends the whole thing, so a
+	// drag inside one must not reach NetEase first.
+	if s := &a.sorting; s.on && s.pid == pid && !s.sending {
+		s.dirty = true
+		return
+	}
+	if a.orderingPl == nil {
+		a.orderingPl = map[int64]*playlistOrderWriter{}
+	}
+	w := a.orderingPl[pid]
+	if w == nil || w.pl != pl || w.profile != a.profile {
+		w = &playlistOrderWriter{pid: pid, pl: pl, profile: a.profile, base: before}
+		a.orderingPl[pid] = w
+	}
+	if !w.running {
+		a.sendPlaylistOrder(w)
+	}
+}
+
+func (a *app) sendPlaylistOrder(w *playlistOrderWriter) {
+	sent := playlistOrder{ids: playlistOrderIDs(w.pl), tracks: slices.Clone(w.pl.Tracks)}
+	w.sent = sent
+	w.running = true
+	commit := playlistOrderCommit{writer: w, sent: sent}
+	go func() {
+		err := updatePlaylistOrder(w.pid, sent.ids...)
+		a.post(func() { a.playlistReorderAnswered(commit, err) })
+	}()
+}
+
+func (a *app) playlistReorderAnswered(commit playlistOrderCommit, err error) {
+	w := commit.writer
+	if w == nil || a.orderingPl[w.pid] != w {
+		return
+	}
+	w.running = false
+	if a.profile != w.profile || a.playlists[w.pid] != w.pl {
+		delete(a.orderingPl, w.pid)
+		return
+	}
+	latest := slices.Equal(playlistOrderIDs(w.pl), commit.sent.ids)
+	if err == nil {
+		w.base = commit.sent
+		if !latest {
+			a.sendPlaylistOrder(w)
+			return
+		}
+		delete(a.orderingPl, w.pid)
+		if !a.sortingFor(w.pid) {
+			a.toast = "顺序已保存"
+		}
+		return
+	}
+	if !latest {
+		// The failed snapshot is already old. Write the newest one before
+		// deciding that the listener's work cannot stay.
+		a.sendPlaylistOrder(w)
+		return
+	}
+	delete(a.orderingPl, w.pid)
+	// Another kind of edit meanwhile wins over the rollback; removing or
+	// adding songs must not be undone by an older answer.
+	if samePlaylistOrder(w.pl, commit.sent) {
+		applyPlaylistOrder(w.pl, w.base)
+	}
+	if !a.sortingFor(w.pid) {
+		a.toast = "排序失败，请稍后再试"
+	}
 }
 
 func (a *app) playlistManagementActions(pl *netease.Playlist, mine bool, item func(string, func()), separator func()) {

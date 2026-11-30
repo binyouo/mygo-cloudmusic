@@ -65,31 +65,31 @@ func TestScrobblePostsClientLog(t *testing.T) {
 			t.Fatal("invalid log")
 		}
 		entry := logs[0]
-		if entry.JSON["id"] != float64(42) || entry.JSON["content"] != "id=42" {
-			t.Fatalf("wrong song: %v", entry.JSON)
+		if entry.JSON["id"] != float64(42) || entry.JSON["content"] != "id=99" {
+			t.Fatalf("wrong song or source: %v", entry.JSON)
 		}
-		if entry.Action == "play" && (entry.JSON["time"] != float64(185) || entry.JSON["sourceId"] != "42" || entry.JSON["end"] != "playend") {
+		if entry.Action == "play" && (entry.JSON["time"] != float64(185) || entry.JSON["sourceId"] != "99" || entry.JSON["end"] != "playend") {
 			t.Fatalf("wrong play: %v", entry.JSON)
 		}
 		actions = append(actions, entry.Action)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":%d}`, code))), Header: make(http.Header)}, nil
 	})
-	if err := ScrobbleStart(42, 0); err != nil {
+	if err := ScrobbleStart(42, 99); err != nil {
 		t.Fatal(err)
 	}
-	if err := Scrobble(42, 0, 185*time.Second, ""); err != nil {
+	if err := Scrobble(42, 99, 185*time.Second, ""); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(actions, ",") != "startplay,play" {
 		t.Fatalf("actions %v", actions)
 	}
 	code = 400
-	if err := ScrobbleStart(42, 0); err == nil {
+	if err := ScrobbleStart(42, 99); err == nil {
 		t.Fatal("server error ignored")
 	}
 }
 
-// A delayed report keeps its original account, orders start/play, and cannot change the new account's cookies.
+// A playback's start and play keep their original account and cannot change the new account's cookies.
 func TestPlaybackReporterKeepsItsSession(t *testing.T) {
 	oldClient, oldTransport := httpClient, http.DefaultTransport
 	defer func() { httpClient, http.DefaultTransport = oldClient, oldTransport }()
@@ -97,7 +97,7 @@ func TestPlaybackReporterKeepsItsSession(t *testing.T) {
 	jar.SetCookies(siteURL, []*http.Cookie{{Name: "MUSIC_U", Value: "first", Path: "/"}})
 	httpClient = &http.Client{Jar: jar}
 	deviceOnce.Do(func() { deviceID = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123" })
-	report := PlaybackReporter(42)
+	report := NewPlaybackReporter(42, 0, "")
 	jar.SetCookies(siteURL, []*http.Cookie{{Name: "MUSIC_U", Value: "second", Path: "/"}})
 	calls := 0
 	http.DefaultTransport = weapiTransport(func(r *http.Request) (*http.Response, error) {
@@ -107,7 +107,10 @@ func TestPlaybackReporterKeepsItsSession(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":200}`)), Header: http.Header{"Set-Cookie": {"MUSIC_U=stale; Path=/"}}}, nil
 	})
-	if err := report(context.Background(), 42*time.Second); err != nil {
+	if err := report.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := report.Play(context.Background(), 42*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
@@ -120,8 +123,8 @@ func TestPlaybackReporterKeepsItsSession(t *testing.T) {
 	}
 }
 
-// A rejected start is not followed by play, and a failed/ambiguous request is not blindly retried.
-func TestPlaybackReporterStopsOnError(t *testing.T) {
+// A rejected report surfaces its error and is not blindly retried.
+func TestPlaybackReporterSurfacesErrors(t *testing.T) {
 	oldClient, oldTransport := httpClient, http.DefaultTransport
 	defer func() { httpClient, http.DefaultTransport = oldClient, oldTransport }()
 	jar, _ := cookiejar.New(nil)
@@ -134,11 +137,11 @@ func TestPlaybackReporterStopsOnError(t *testing.T) {
 			calls++
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"code":400}`)), Header: make(http.Header)}, nil
 		})
-		if err := PlaybackReporter(42)(context.Background(), 42*time.Second); err == nil {
+		if err := NewPlaybackReporter(42, 0, "").Start(context.Background()); err == nil {
 			t.Fatal("error ignored")
 		}
 		if calls != 1 {
-			t.Fatalf("retried or sent play after failure: %d", calls)
+			t.Fatalf("retried a failed report: %d", calls)
 		}
 	}
 }

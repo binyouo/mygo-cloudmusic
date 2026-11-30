@@ -30,7 +30,7 @@ type phoneNavigation struct {
 }
 
 func (a *app) switchPhoneTab(page pageKind) {
-	a.phoneEdge = ui.Point{}
+	a.phoneEdge, a.phoneDrawer = ui.Point{}, ui.Point{}
 	if page == a.phoneTab {
 		// Tapping the tab again pops its navigation to the root, as
 		// Apple's tabs do; at the root already, it scrolls back to the top.
@@ -115,7 +115,6 @@ func (a *app) phoneView(c *ui.Context) {
 		a.phoneCoverRect, a.phonePlayerMoving = ui.Rect{}, false
 		a.phonePages(c, tr, false)
 	}
-	a.phoneDrawerView(c)
 	a.phoneAlbumComments(c.Key("album-comments-sheet"))
 	a.phoneEventComments(c.Key("event-comments-sheet"))
 	a.phoneTrackSheet(c.Key("track-actions-sheet"))
@@ -162,12 +161,17 @@ const (
 
 // phoneDock floats over the current tab and gives Now Playing a measured
 // destination to return to.
-func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covered bool) {
+func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covered bool, drawer float32) {
 	_, right, _, left := phoneSafeArea(c)
 	winW, _ := c.Size()
 	inset := max(phoneDockInset, (winW-left-right-560)/2)
 	dock := ui.Column(c.Key("phone-dock")).Absolute().Left(left + inset).Right(right + inset).
-		Bottom(max(10, bottom-14)).Gap(phoneDockGap).AccessHidden(covered)
+		Bottom(max(10, bottom-14)).Gap(phoneDockGap).AccessHidden(covered || drawer > 0)
+	if drawer > 0 {
+		// The dock goes aside with the page; a tap on it closes the
+		// drawer through the page's scrim under it.
+		dock.Translate(drawer, 0).IgnoreInput(true)
+	}
 	dock.Children(func() {
 		if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
 			a.phoneSortBar(c)

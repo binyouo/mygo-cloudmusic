@@ -156,7 +156,7 @@ func (a *app) show(r route) {
 		a.leaveSorting()
 	}
 	if a.phone && a.route != r {
-		a.phoneEdge = ui.Point{}
+		a.phoneEdge, a.phoneDrawer = ui.Point{}, ui.Point{}
 		a.phoneTrackTarget = nil
 		a.phoneProgram = nil
 		a.phonePlaylistTarget = 0

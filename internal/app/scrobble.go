@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -12,7 +13,7 @@ import (
 
 // NetEase knows a song was played only if the client says so: a stream URL
 // leaves nothing in the listener's listening history. So as songs play,
-// this settles each playback once, with its measured duration when it ends.
+// this starts each playback once and settles it once enough was heard.
 
 // Like the reference desktop implementation, skip sub-second/no-play events.
 // This is a client policy, not a documented NetEase ingestion guarantee.
@@ -22,12 +23,21 @@ const scrobbleMin = time.Second
 // playing song without its being a seek: what a jump skips is not heard.
 const scrobbleStep = 10 * time.Second
 
+// playbackBinding owns the ordered network reports of one playback. start
+// goes when the song starts; settle goes once enough of it was heard. close
+// releases the binding whether or not the playback counted.
+type playbackBinding struct {
+	start  func()
+	settle func(time.Duration)
+	close  func()
+}
+
 // scrobbler follows the song playing and how much of it has been heard,
 // and settles it when it gives way to another or the app quits.
 type scrobbler struct {
-	report func(id int64, played time.Duration)
-	bind   func(id int64) func(time.Duration)
-	settle func(time.Duration)
+	report  func(id int64, played time.Duration)
+	bind    func(id int64) playbackBinding
+	binding playbackBinding
 
 	id      int64
 	length  time.Duration
@@ -55,7 +65,10 @@ func (s *scrobbler) note(t *netease.Track, pos time.Duration, playing bool) {
 		if !s.started {
 			s.started = true
 			if s.bind != nil {
-				s.settle = s.bind(s.id)
+				s.binding = s.bind(s.id)
+				if s.binding.start != nil {
+					s.binding.start()
+				}
 			}
 		}
 		switch {
@@ -79,6 +92,10 @@ func (s *scrobbler) note(t *netease.Track, pos time.Duration, playing bool) {
 		s.play = false
 		s.heard += s.far - s.from
 	}
+	// A counted play is due as soon as enough of the song has been heard,
+	// not only when it ends: the event's arrival time then resembles how it
+	// was heard, and an interrupted process does not lose it.
+	s.reportIfEnough()
 	if !playing && s.length > 0 && pos >= s.length {
 		s.stop()
 	}
@@ -99,27 +116,53 @@ func (s *scrobbler) progress() time.Duration {
 	return heard
 }
 
+// counted reports whether the heard part is a completed listen. NetEase's
+// desktop client does not count every skipped second as a finished play;
+// the reference implementation waits for about four fifths of the song.
+func (s *scrobbler) counted(played time.Duration) bool {
+	if played < scrobbleMin {
+		return false
+	}
+	if s.length <= 0 {
+		return true
+	}
+	return played*5 >= s.length*4
+}
+
 // reportIfEnough reports the song once it has been heard enough.
 func (s *scrobbler) reportIfEnough() {
-	if s.sent || s.id == 0 || s.progress() < scrobbleMin {
+	if s.sent || s.id == 0 {
+		return
+	}
+	played := s.progress()
+	if !s.counted(played) {
 		return
 	}
 	s.sent = true
-	played := s.progress()
 	if s.length > 0 && played > s.length {
 		played = s.length
 	}
-	if s.settle != nil {
-		s.settle(played)
+	if s.binding.settle != nil {
+		s.binding.settle(played)
 	} else if s.report != nil {
 		s.report(s.id, played)
 	}
 }
 
+// flush settles what has been heard without ending the playback, for an
+// iOS suspend that may be the process's last chance to report it.
+func (s *scrobbler) flush() {
+	s.reportIfEnough()
+}
+
 // stop settles the song followed, reporting it if it was heard enough.
 func (s *scrobbler) stop() {
+	binding := s.binding
 	s.reportIfEnough()
 	*s = scrobbler{report: s.report, bind: s.bind}
+	if binding.close != nil {
+		binding.close()
+	}
 }
 
 // scrobbleEvery is how often what plays is noted, so a song skipped or
@@ -166,21 +209,41 @@ var scrobbleAfter = func(d time.Duration, fn func()) {
 	time.AfterFunc(d, func() { mygo.RunOnMain(fn) })
 }
 
-// bindPlayback captures the account now; only the measured duration is supplied
-// later, when the playback finishes. Network failures never block audio playback.
-func (a *app) bindPlayback(id int64) func(time.Duration) {
-	report := netease.PlaybackReporter(id)
-	return func(played time.Duration) {
-		a.scrobbleWork.Add(1)
-		go func() {
-			defer a.scrobbleWork.Done()
+type playbackEvent struct {
+	action string
+	send   func(context.Context) error
+}
+
+// bindPlayback captures the account when the song starts. Its channel keeps
+// startplay before play even when a short song finishes before the first
+// response returns; network failures never block audio playback.
+func (a *app) bindPlayback(id int64) playbackBinding {
+	source := a.pl.Source()
+	reporter := netease.NewPlaybackReporter(id, source.ID, source.Kind)
+	events := make(chan playbackEvent, 2)
+	var closeOnce sync.Once
+	a.scrobbleWork.Add(1)
+	go func() {
+		defer a.scrobbleWork.Done()
+		for event := range events {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := report(ctx, played); err != nil {
+			err := event.send(ctx)
+			cancel()
+			if err != nil {
 				// Do not log URLs, cookies or raw server bodies. A lost response can
 				// mean the server accepted it, so do not blindly replay this play.
-				log.Printf("listening history: %s; not confirmed", netease.PlaybackFailure(err))
+				log.Printf("listening history: %s song=%d: %s; not confirmed", event.action, id, netease.PlaybackFailure(err))
 			}
-		}()
+		}
+	}()
+	enqueue := func(action string, send func(context.Context) error) {
+		events <- playbackEvent{action: action, send: send}
+	}
+	return playbackBinding{
+		start: func() { enqueue("startplay", reporter.Start) },
+		settle: func(played time.Duration) {
+			enqueue("play", func(ctx context.Context) error { return reporter.Play(ctx, played) })
+		},
+		close: func() { closeOnce.Do(func() { close(events) }) },
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 var playlistSongs = netease.SongDetails
@@ -143,13 +144,13 @@ func (a *app) playPlaylist(p *netease.Playlist, id int64, shuffle bool) {
 		}
 	}
 	if shuffle && id == 0 {
-		a.pl.PlayShuffled(p.Tracks)
+		a.pl.PlayShuffledFrom(p.Tracks, player.QueueSource{Kind: "list", ID: p.ID})
 		return
 	}
 	if a.pl.Shuffle() != shuffle {
 		a.pl.ToggleShuffle()
 	}
-	a.pl.PlayQueue(p.Tracks, at)
+	a.pl.PlayQueueFrom(p.Tracks, at, player.QueueSource{Kind: "list", ID: p.ID})
 }
 
 // The wait stays actionable while the listener scrolls or searches the playlist.

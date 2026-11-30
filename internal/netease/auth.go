@@ -131,7 +131,7 @@ func loadSavedAccount(ctx context.Context, read func() ([]byte, error)) (*SavedA
 	var cookies []*http.Cookie
 	for _, part := range strings.Split(string(b), ";") {
 		name, value, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if ok && (name == "MUSIC_U" || name == "__csrf") {
+		if ok && sessionCookieKept(name) {
 			cookies = append(cookies, &http.Cookie{Name: name, Value: value, Path: "/"})
 		}
 	}
@@ -245,6 +245,17 @@ func (l *QRLogin) check(ctx context.Context, domain string) (QRLoginStatus, erro
 	return result, nil
 }
 
+// sessionCookieKept reports whether a cookie is needed to restore the same
+// account and device identity later. NMTID is part of NetEase's client-log
+// identity; dropping it makes restored sessions look like different clients.
+func sessionCookieKept(name string) bool {
+	switch name {
+	case "MUSIC_U", "MUSIC_A", "NMTID", "__csrf":
+		return true
+	}
+	return false
+}
+
 func sessionCookiesOf(jar http.CookieJar) (cookies []*http.Cookie, values []byte, err error) {
 	var parts []string
 	hasUser := false
@@ -252,7 +263,7 @@ func sessionCookiesOf(jar http.CookieJar) (cookies []*http.Cookie, values []byte
 		if c.Name == "MUSIC_U" && c.Value != "" {
 			hasUser = true
 		}
-		if (c.Name == "MUSIC_U" || c.Name == "__csrf") && c.Value != "" {
+		if sessionCookieKept(c.Name) && c.Value != "" {
 			cookies = append(cookies, &http.Cookie{Name: c.Name, Value: c.Value, Path: "/"})
 			parts = append(parts, c.Name+"="+c.Value)
 		}

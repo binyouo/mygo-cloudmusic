@@ -745,3 +745,289 @@ func TestPlaylistReorderGuards(t *testing.T) {
 		t.Error("liked songs can reorder")
 	}
 }
+
+// Dragging a song in the listener's own playlist reorders it at once, sends the whole order to NetEase, and leaves the playing queue alone.
+func TestDragReorderPlaylistSong(t *testing.T) {
+	type update struct {
+		pid int64
+		ids []int64
+	}
+	calls := make(chan update, 1)
+	updatePlaylistOrder = func(pid int64, ids ...int64) error {
+		calls <- update{pid, slices.Clone(ids)}
+		return nil
+	}
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	a.pl.Cue(slices.Clone(pl.Tracks))
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second song row")
+	}
+	third, ok := tt.Find("晴天")
+	if !ok {
+		t.Fatal("no third song row")
+	}
+	dragPlaylistRow(tt, second, third)
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 3, 2}) {
+		t.Fatalf("songs after the drop: %v", got)
+	}
+	if got := testPlaylistIDs(pl); !slices.Equal(got, []int64{1, 3, 2}) {
+		t.Fatalf("track IDs after the drop: %v", got)
+	}
+	if got := <-calls; got.pid != 10 || !slices.Equal(got.ids, []int64{1, 3, 2}) {
+		t.Errorf("sent %+v, want playlist 10 in order 1,3,2", got)
+	}
+	if got := testTrackIDs(a.pl.Queue()); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("the playing queue changed: %v", got)
+	}
+}
+
+// Reordering visible songs keeps unavailable songs at their place in the full ID order sent to NetEase.
+
+// Dragging a song upward puts it before the row whose top half it is released over.
+func TestDragReorderPlaylistSongUpward(t *testing.T) {
+	calls := make(chan []int64, 1)
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { calls <- slices.Clone(ids); return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	first, ok := tt.Find("一张相片")
+	if !ok {
+		t.Fatal("no first song row")
+	}
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second song row")
+	}
+	x, y := second.X+second.W/2, second.Y+second.H/2
+	tx, ty := first.X+first.W/2, first.Y+2
+	tt.Press(x, y)
+	for k := 1; k <= 4; k++ {
+		f := float32(k) / 4
+		tt.Move(x+(tx-x)*f, y+(ty-y)*f)
+	}
+	tt.Release(tx, ty)
+	tt.Frame()
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{2, 1, 3}) {
+		t.Fatalf("songs after dragging upward: %v", got)
+	}
+	if got := <-calls; !slices.Equal(got, []int64{2, 1, 3}) {
+		t.Errorf("sent %v, want 2,1,3", got)
+	}
+}
+
+// Holding a phone row still, then dragging it, reorders the playlist without turning the first move into scrolling.
+
+// Rapid drops coalesce into one later write, and only the newest failing snapshot rolls back to the newest confirmed order.
+func TestPlaylistReorderCoalescesContinuousDrags(t *testing.T) {
+	calls := make(chan []int64, 2)
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { calls <- slices.Clone(ids); return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	a.reorderPlaylist(10, 1, 0) // 宝船 first: 2,1,3.
+	if got := <-calls; !slices.Equal(got, []int64{2, 1, 3}) {
+		t.Fatalf("first write %v", got)
+	}
+	a.reorderPlaylist(10, 2, 0) // Then 晴天 first: 3,2,1.
+	select {
+	case got := <-calls:
+		t.Fatalf("the older write still ran when a newer order %v was pending", got)
+	default:
+	}
+	w := a.orderingPl[10]
+	if w == nil || !w.running {
+		t.Fatal("the first order write is not running")
+	}
+	a.playlistReorderAnswered(playlistOrderCommit{writer: w, sent: w.sent}, nil)
+	if got := <-calls; !slices.Equal(got, []int64{3, 2, 1}) {
+		t.Fatalf("coalesced write %v, want 3,2,1", got)
+	}
+	a.playlistReorderAnswered(playlistOrderCommit{writer: w, sent: w.sent}, errors.New("offline"))
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{2, 1, 3}) {
+		t.Fatalf("after the newest write failed, songs %v, want the confirmed 2,1,3", got)
+	}
+	if got := testPlaylistIDs(pl); !slices.Equal(got, []int64{2, 1, 3}) {
+		t.Fatalf("after the newest write failed, IDs %v, want the confirmed 2,1,3", got)
+	}
+}
+
+// An older write's failure does not roll back a newer drop; the newer order is written instead.
+
+// An older write's failure does not roll back a newer drop; the newer order is written instead.
+func TestPlaylistReorderOlderFailureKeepsNewerDrop(t *testing.T) {
+	calls := make(chan []int64, 2)
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { calls <- slices.Clone(ids); return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	a.reorderPlaylist(10, 1, 0) // 宝船 first: 2,1,3.
+	<-calls
+	a.reorderPlaylist(10, 2, 0) // Then 晴天 first: 3,2,1.
+	w := a.orderingPl[10]
+	a.playlistReorderAnswered(playlistOrderCommit{writer: w, sent: w.sent}, errors.New("offline"))
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{3, 2, 1}) {
+		t.Fatalf("the older failure rolled back to %v", got)
+	}
+	if got := <-calls; !slices.Equal(got, []int64{3, 2, 1}) {
+		t.Fatalf("the newer order sent %v, want 3,2,1", got)
+	}
+	if a.toast == "排序失败，请稍后再试" {
+		t.Error("the older failure reported failure while the newer write could still succeed")
+	}
+}
+
+// Reordering is limited to fully loaded, unfiltered playlists the listener owns; liked songs and saved playlists are fixed.
+
+// A failed order write puts the songs and the full IDs back as they were.
+func TestPlaylistReorderFailureRollsBack(t *testing.T) {
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	before, after, ok := playlistOrderMove(pl, 1, 0)
+	if !ok {
+		t.Fatal("the move was refused")
+	}
+	applyPlaylistOrder(pl, after)
+	w := &playlistOrderWriter{pid: 10, pl: pl, profile: a.profile, base: before}
+	a.orderingPl = map[int64]*playlistOrderWriter{10: w}
+	a.playlistReorderAnswered(playlistOrderCommit{writer: w, sent: after}, errors.New("offline"))
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("songs after rollback: %v", got)
+	}
+	if got := testPlaylistIDs(pl); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("track IDs after rollback: %v", got)
+	}
+	if a.toast != "排序失败，请稍后再试" {
+		t.Errorf("toast %q", a.toast)
+	}
+}
+
+// Removing a song also removes its full-order ID, so a later reorder cannot bring it back.
+
+// Songs do not drag while a search filters the playlist, where the visible rows are not the real order.
+func TestFilteredPlaylistDoesNotReorder(t *testing.T) {
+	called := false
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { called = true; return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	pl := a.playlists[10]
+	pl.Tracks[0].Album.Name = "共同"
+	pl.Tracks[1].Album.Name = "共同"
+	a.playlistFilter.query = "共同"
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	first, ok := tt.Find("一张相片")
+	if !ok {
+		t.Fatal("no first filtered row")
+	}
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second filtered row")
+	}
+	dragPlaylistRow(tt, first, second)
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("filtered drag changed the songs: %v", got)
+	}
+	if called {
+		t.Error("filtered drag wrote an order")
+	}
+}
+
+// Dragging a song upward puts it before the row whose top half it is released over.
+
+// Holding a phone row still, then dragging it, reorders the playlist without turning the first move into scrolling.
+func TestPhoneLongPressDragReordersPlaylist(t *testing.T) {
+	calls := make(chan []int64, 1)
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { calls <- slices.Clone(ids); return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	a.phone = true
+	pl := a.playlists[10]
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second song row")
+	}
+	third, ok := tt.Find("晴天")
+	if !ok {
+		t.Fatal("no third song row")
+	}
+	x, y := second.X+second.W/2, second.Y+second.H/2
+	tx, ty := third.X+third.W/2, third.Y+third.H-2
+	tt.FingerDown(x, y)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	for k := 1; k <= 4; k++ {
+		f := float32(k) / 4
+		tt.FingerMove(x+(tx-x)*f, y+(ty-y)*f)
+	}
+	tt.FingerUp(tx, ty)
+	tt.Frame()
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 3, 2}) {
+		t.Fatalf("songs after the phone drag: %v", got)
+	}
+	if got := <-calls; !slices.Equal(got, []int64{1, 3, 2}) {
+		t.Errorf("sent %v, want 1,3,2", got)
+	}
+}
+
+// A second finger cancels a phone reorder, as iOS does when a pinch begins: the
+// drag goes with the first finger and the playlist still answers taps.
+
+// A second finger cancels a phone reorder, as iOS does when a pinch begins: the
+// drag goes with the first finger and the playlist still answers taps.
+func TestCanceledPhoneReorderLeavesPlaylistUsable(t *testing.T) {
+	a := orderedPlaylistTestApp()
+	a.phone = true
+	pl := a.playlists[10]
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second song row")
+	}
+	third, ok := tt.Find("晴天")
+	if !ok {
+		t.Fatal("no third song row")
+	}
+	x, y := second.X+second.W/2, second.Y+second.H/2
+	tx, ty := third.X+third.W/2, third.Y+third.H-2
+	tt.FingerDown(x, y)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	for k := 1; k <= 4; k++ {
+		f := float32(k) / 4
+		tt.FingerMove(x+(tx-x)*f, y+(ty-y)*f)
+	}
+	tt.Frame()
+	tt.FingerCancel()
+	tt.Frame()
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("a canceled drag reordered the playlist: %v", got)
+	}
+	first, ok := tt.Find("一张相片")
+	if !ok {
+		t.Fatal("no first song row")
+	}
+	tt.FingerDown(first.X+first.W/2, first.Y+first.H/2)
+	tt.FingerUp(first.X+first.W/2, first.Y+first.H/2)
+	tt.Frame()
+	if got := a.pl.Current(); got == nil || got.ID != 1 {
+		t.Fatalf("a tap after the canceled drag played %+v, want song 1", got)
+	}
+}
+
+// Rapid drops coalesce into one later write, and only the newest failing snapshot rolls back to the newest confirmed order.

@@ -177,16 +177,16 @@ func TestCatalogResponseCannotChangeReplacementSession(t *testing.T) {
 	}
 }
 
-// The cookie string of a login body seeds the attempt's jar where Set-Cookie stays away, so Commit finds MUSIC_U.
+// Regression: restored sessions lost NMTID; the login body seeds every cookie needed for the same client-log identity.
 func TestBodyCookieSeedsLoginJar(t *testing.T) {
 	jar := sessionJar(nil)
-	body := "MUSIC_U=body-session; Max-Age=1296000; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/;; __csrf=body-csrf; Path=/"
+	body := "MUSIC_U=body-session; Max-Age=1296000; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/;; __csrf=body-csrf; Path=/;; NMTID=body-device; Path=/;; MUSIC_A=body-anonymous; Path=/"
 	seedBodyCookies(jar, body)
 	_, session, err := sessionCookiesOf(jar)
 	if err != nil {
 		t.Fatalf("the body cookie did not seed the jar: %v", err)
 	}
-	for _, part := range []string{"MUSIC_U=body-session", "__csrf=body-csrf"} {
+	for _, part := range []string{"MUSIC_U=body-session", "__csrf=body-csrf", "NMTID=body-device", "MUSIC_A=body-anonymous"} {
 		if !strings.Contains(string(session), part) {
 			t.Fatalf("session %q is missing %s", session, part)
 		}

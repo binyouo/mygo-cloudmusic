@@ -21,19 +21,39 @@ func newScrobbler(got *[]recorded) *scrobbler {
 	return s
 }
 
-// The account is bound once playback starts, not on pause or resume.
+// boundScrobbler records when start and play leave the scrobbler.
+func boundScrobbler(started *[]int64, got *[]recorded, closed *int) *scrobbler {
+	s := &scrobbler{}
+	s.bind = func(id int64) playbackBinding {
+		return playbackBinding{
+			start: func() { *started = append(*started, id) },
+			settle: func(played time.Duration) {
+				*got = append(*got, recorded{id, played})
+			},
+			close: func() { *closed = *closed + 1 },
+		}
+	}
+	return s
+}
+
+// Regression: startplay was deferred to settlement; it is sent once playback starts, not on pause or resume.
 func TestScrobbleStartsOnlyOnPlayback(t *testing.T) {
 	var started []int64
-	s := &scrobbler{bind: func(id int64) func(time.Duration) {
-		started = append(started, id)
-		return nil
-	}}
+	var got []recorded
+	closed := 0
+	s := boundScrobbler(&started, &got, &closed)
 	a, b := &netease.Track{ID: 7, Duration: 200000}, &netease.Track{ID: 8, Duration: 200000}
 	s.note(a, 0, false)
 	if len(started) != 0 {
-		t.Fatal("reported a paused song")
+		t.Fatal("started a paused song")
 	}
 	s.note(a, 0, true)
+	if len(started) != 1 || started[0] != 7 {
+		t.Fatalf("starts before settlement %v", started)
+	}
+	if len(got) != 0 {
+		t.Fatalf("settled when playback started: %v", got)
+	}
 	s.note(a, 5*time.Second, true)
 	s.note(a, 5*time.Second, false)
 	s.note(a, 5*time.Second, true)
@@ -41,18 +61,21 @@ func TestScrobbleStartsOnlyOnPlayback(t *testing.T) {
 	if len(started) != 2 || started[0] != 7 || started[1] != 8 {
 		t.Fatalf("starts %v", started)
 	}
+	if closed != 1 {
+		t.Fatalf("closed %d bindings", closed)
+	}
 }
 
-// A playback is settled once with its measured duration, not truncated at 30 seconds.
+// A playback is settled once it crosses four fifths, with its measured duration.
 func TestScrobblesASongOnceHeardEnough(t *testing.T) {
 	var got []recorded
 	s := newScrobbler(&got)
-	tr := &netease.Track{ID: 7, Duration: 200000}
+	tr := &netease.Track{ID: 7, Duration: 70000}
 	for pos := time.Duration(0); pos <= 60*time.Second; pos += 5 * time.Second {
 		s.note(tr, pos, true)
 	}
-	if len(got) != 0 {
-		t.Fatalf("reported before settlement: %v", got)
+	if len(got) != 1 || got[0].id != 7 || got[0].played != 60*time.Second {
+		t.Fatalf("reported at the threshold %v", got)
 	}
 	s.stop()
 	if len(got) != 1 || got[0].id != 7 || got[0].played != 60*time.Second {
@@ -77,19 +100,48 @@ func TestScrobbleNeedsEnough(t *testing.T) {
 	}
 }
 
+// Regression: even a one-second skip used to become playend; under four fifths heard is not a completed play.
+func TestScrobbleSkipsPartialPlays(t *testing.T) {
+	var got []recorded
+	s := newScrobbler(&got)
+	tr := &netease.Track{ID: 7, Duration: 100000}
+	for pos := time.Duration(0); pos <= 75*time.Second; pos += 5 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.stop()
+	if len(got) != 0 {
+		t.Fatalf("reported a partial play: %v", got)
+	}
+}
+
+// Exactly four fifths of a song heard is enough to settle the play.
+func TestScrobbleCountsFourFifths(t *testing.T) {
+	var got []recorded
+	s := newScrobbler(&got)
+	tr := &netease.Track{ID: 7, Duration: 100000}
+	for pos := time.Duration(0); pos <= 80*time.Second; pos += 5 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.stop()
+	if len(got) != 1 || got[0].played != 80*time.Second {
+		t.Fatalf("reported %v", got)
+	}
+}
+
 // A seek forward does not inflate the measured listening duration.
 func TestScrobbleDoesNotCountASeek(t *testing.T) {
 	var got []recorded
 	s := newScrobbler(&got)
-	tr := &netease.Track{ID: 7, Duration: 300000}
-	for pos := time.Duration(0); pos <= 10*time.Second; pos += 5 * time.Second {
+	tr := &netease.Track{ID: 7, Duration: 60000}
+	for pos := time.Duration(0); pos <= 30*time.Second; pos += 5 * time.Second {
 		s.note(tr, pos, true)
 	}
-	for pos := 100 * time.Second; pos <= 130*time.Second; pos += 5 * time.Second {
+	for pos := 41 * time.Second; pos <= 60*time.Second; pos += 5 * time.Second {
 		s.note(tr, pos, true)
 	}
+	s.note(tr, 60*time.Second, true)
 	s.stop()
-	if len(got) != 1 || got[0].played != 40*time.Second {
+	if len(got) != 1 || got[0].played != 49*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -98,26 +150,27 @@ func TestScrobbleDoesNotCountASeek(t *testing.T) {
 func TestScrobbleResumesFromWhereItStopped(t *testing.T) {
 	var got []recorded
 	s := newScrobbler(&got)
-	tr := &netease.Track{ID: 7, Duration: 200000}
-	s.note(tr, 42*time.Second, false)
-	for pos := 42 * time.Second; pos <= 72*time.Second; pos += 5 * time.Second {
+	tr := &netease.Track{ID: 7, Duration: 40000}
+	s.note(tr, 5*time.Second, false)
+	for pos := 5 * time.Second; pos <= 37*time.Second; pos += 5 * time.Second {
 		s.note(tr, pos, true)
 	}
+	s.note(tr, 37*time.Second, true)
 	s.stop()
-	if len(got) != 1 || got[0].played != 30*time.Second {
+	if len(got) != 1 || got[0].played != 32*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
 
-// A short song reports its measured partial duration when settled.
-func TestScrobblesAHalfOfAShortSong(t *testing.T) {
+// Half of a short song is still a partial play and is not sent as complete.
+func TestScrobbleLeavesAHalfOfAShortSong(t *testing.T) {
 	var got []recorded
 	s := newScrobbler(&got)
 	tr := &netease.Track{ID: 7, Duration: 20000}
 	s.note(tr, 0, true)
 	s.note(tr, 10*time.Second, true)
 	s.stop()
-	if len(got) != 1 || got[0].played != 10*time.Second {
+	if len(got) != 0 {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -149,18 +202,20 @@ func TestNoteScrobbleFollowsThePlayer(t *testing.T) {
 	a.scrob.report = func(id int64, played time.Duration) {
 		got = append(got, recorded{id, played})
 	}
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
-	a.pl.Hold(30 * time.Second) // where a restored song waits
+	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 40000}})
+	a.pl.Hold(5 * time.Second) // where a restored song waits
 	a.noteScrobble()
 	if len(got) != 0 {
 		t.Fatalf("reported a resumed song at once: %v", got)
 	}
-	for pos := 35 * time.Second; pos <= 60*time.Second; pos += 5 * time.Second {
+	for pos := 5 * time.Second; pos <= 37*time.Second; pos += 5 * time.Second {
 		a.pl.Hold(pos)
 		a.noteScrobble()
 	}
+	a.pl.Hold(37 * time.Second)
+	a.noteScrobble()
 	a.scrob.stop()
-	if len(got) != 1 || got[0].id != 7 || got[0].played != 30*time.Second {
+	if len(got) != 1 || got[0].id != 7 || got[0].played != 32*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -193,7 +248,7 @@ func TestScrobbleSettlesAtEnd(t *testing.T) {
 	}
 	s.note(tr, 40*time.Second, false)
 	s.stop()
-	if len(got) != 1 || got[0].played != 40*time.Second {
+	if len(got) != 1 || got[0].played != 35*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -201,12 +256,12 @@ func TestScrobbleSettlesAtEnd(t *testing.T) {
 // A settled playback uses the account-bound closure from its start.
 func TestScrobbleKeepsBoundReporter(t *testing.T) {
 	account, got := 1, 0
-	s := &scrobbler{bind: func(int64) func(time.Duration) {
+	s := &scrobbler{bind: func(int64) playbackBinding {
 		owner := account
-		return func(time.Duration) { got = owner }
+		return playbackBinding{settle: func(time.Duration) { got = owner }}
 	}}
 	tr := &netease.Track{ID: 7, Duration: 40000}
-	for pos := time.Duration(0); pos <= 30*time.Second; pos += 5 * time.Second {
+	for pos := time.Duration(0); pos <= 32*time.Second; pos += 4 * time.Second {
 		s.note(tr, pos, true)
 	}
 	account = 2
@@ -227,9 +282,66 @@ func TestScrobbleSeekToZeroDoesNotSettle(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatal("seek ended the listening session")
 	}
-	s.note(tr, 5*time.Second, true)
+	for pos := 5 * time.Second; pos <= 35*time.Second; pos += 5 * time.Second {
+		s.note(tr, pos, true)
+	}
 	s.stop()
-	if len(got) != 1 || got[0].played != 10*time.Second {
+	if len(got) != 1 || got[0].played != 35*time.Second {
 		t.Fatalf("reported %v", got)
+	}
+}
+
+// Regression: iOS suspend used to lose the last play; flushing reports a complete listen once without restarting it.
+func TestScrobbleFlushDoesNotRestartPlayback(t *testing.T) {
+	var started []int64
+	var got []recorded
+	closed := 0
+	s := boundScrobbler(&started, &got, &closed)
+	tr := &netease.Track{ID: 7, Duration: 100000}
+	for pos := time.Duration(0); pos <= 80*time.Second; pos += 10 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.flush()
+	if len(got) != 1 || got[0].played != 80*time.Second {
+		t.Fatalf("flush reported %v", got)
+	}
+	for pos := 90 * time.Second; pos <= 100*time.Second; pos += 10 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.stop()
+	if len(got) != 1 {
+		t.Fatalf("reported again after resume: %v", got)
+	}
+	if len(started) != 1 {
+		t.Fatalf("started again after resume: %v", started)
+	}
+	if closed != 1 {
+		t.Fatalf("closed %d bindings", closed)
+	}
+}
+
+// Flushing before enough has been heard keeps the same playback so an iOS resume can finish it.
+func TestScrobbleFlushKeepsPartialPlayback(t *testing.T) {
+	var started []int64
+	var got []recorded
+	closed := 0
+	s := boundScrobbler(&started, &got, &closed)
+	tr := &netease.Track{ID: 7, Duration: 100000}
+	for pos := time.Duration(0); pos <= 70*time.Second; pos += 10 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.flush()
+	if len(got) != 0 {
+		t.Fatalf("flush reported a partial play: %v", got)
+	}
+	for pos := 80 * time.Second; pos <= 90*time.Second; pos += 10 * time.Second {
+		s.note(tr, pos, true)
+	}
+	s.stop()
+	if len(got) != 1 || got[0].played != 80*time.Second {
+		t.Fatalf("reported %v", got)
+	}
+	if len(started) != 1 {
+		t.Fatalf("started again after resume: %v", started)
 	}
 }

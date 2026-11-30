@@ -102,6 +102,7 @@ type app struct {
 	phoneNavMotion        int            // the direction of the page phoneNavFor entered with
 	phoneNavFor           phonePageKey   // the page that direction belongs to, not later replacements
 	phoneEdge             ui.Point
+	phoneDrawer           ui.Point // how far a tab root stands aside for the drawer
 	phoneScrolls          map[phoneScrollKey]*phonePageScroll
 	phonePreviewScroll    *phonePageScroll // the previous page while it builds under an edge swipe
 	phoneIslandOpen       bool
@@ -125,10 +126,6 @@ type app struct {
 	phoneSearchPopupQuery string     // the query the popup last opened for; new text reopens it
 	phonePlaylistSearch   bool
 	phonePlaylistEditing  bool
-	// phoneDrawer is the avatar's side panel, sliding in from the left as
-	// NetEase's menu does.
-	phoneDrawer bool
-	drawerDrag  phoneSheetDrag
 
 	route   route
 	history []route
@@ -139,10 +136,11 @@ type app struct {
 	sessionChanging        bool
 	accountRestorePending  bool
 	accountRestoreInFlight bool
-	mine, saved            []netease.Playlist // the listener's playlists: made, and saved
-	savingPl               map[int64]bool     // the playlists whose saving or its end is on its way
-	sorting                playlistSort       // the listener's playlist sort session
-	recPlaylists           []netease.Playlist // the day's playlists picked for the listener
+	mine, saved            []netease.Playlist             // the listener's playlists: made, and saved
+	savingPl               map[int64]bool                 // the playlists whose saving or its end is on its way
+	orderingPl             map[int64]*playlistOrderWriter // the playlists whose song order is being written
+	sorting                playlistSort                   // the listener's playlist sort session
+	recPlaylists           []netease.Playlist             // the day's playlists picked for the listener
 	login                  loginState
 	accountOpen            bool         // the dropdown of the account row shows
 	naming                 nameDialog   // the name of a playlist asked for
@@ -499,6 +497,7 @@ func Run() error {
 					write()
 				}
 				a.noteScrobble()
+				a.scrob.flush()
 				a.saveSession()
 			})
 			mygo.Power.OnResume(func() {
