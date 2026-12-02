@@ -103,32 +103,34 @@ var pageSwipe = ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Milli
 // finger. Omitting it would let MyGo create a leaving copy of a live page.
 var phonePageStill = ui.ElementTransition{Duration: time.Nanosecond}
 
-// phonePageSettle carries a let-go page out or back. phoneDrawerSettle
-// springs the drawer from the finger's speed.
-var (
-	phonePageSettle   = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}
-	phoneDrawerSettle = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
-)
-
-const phoneBackReach, phoneBackMinPull = 24, 32
-
-// phoneSwipe is what a horizontal swipe on the current page does: on a
-// pushed page it goes back, on a tab's root it opens the drawer.
-type phoneSwipe int
+// phonePageSettle carries a let-go page out or back.
+var phonePageSettle = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}
 
 const (
-	phoneSwipeNone phoneSwipe = iota
-	phoneSwipeBack
-	phoneSwipeDrawer
+	phoneBackReach   = 24
+	phoneBackMinPull = 28
+	phoneBackCommit  = 0.30
 )
 
-// phoneDrawerWidth is how far the drawer pushes the page aside.
-func phoneDrawerWidth(w float32) float32 { return min(w*0.84, 336) }
+// phoneCanSwipeBack reports whether the current page accepts a mid-page
+// horizontal back-swipe: pushed pages do, except while a playlist sort
+// session owns row drags. Horizontal shelves and sliders inside the page
+// still keep their own touches through MyGo's hit-chain arbitration, while
+// phoneSwipeRail guarantees the left 24pt bezel lane.
+func (a *app) phoneCanSwipeBack(covered bool, bottom, w float32) bool {
+	if covered || bottom > 120 || w <= 0 || len(a.history) == 0 {
+		return false
+	}
+	if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+		return false
+	}
+	return true
+}
 
 // phoneBackGesture makes the whole page follow a finger going right, as
-// the full-screen pop of iOS apps: let go past a third of the width, or
-// thrown, it slides out and the page under it shows. It returns how far
-// the page has gone, 0 to 1, and whether it has gone all the way.
+// an interactive pop optimized for one-handed use: let go past 30% of the
+// width, or flicked past 32% projected, it slides out and reveals the page
+// under it, firing a subtle selection haptic at the commit threshold.
 func (a *app) phoneBackGesture(page ui.Element, width float32) (float32, bool) {
 	_, _, released := page.DragEnded()
 	page.Draggable(&a.phoneEdge, ui.DraggableOptions{
@@ -136,7 +138,7 @@ func (a *app) phoneBackGesture(page ui.Element, width float32) (float32, bool) {
 		Bounds: &ui.Rect{W: width},
 		Rigid:  true,
 		Snap: func(projected ui.Point) ui.Point {
-			if released && a.phoneEdge.X >= phoneBackMinPull && projected.X >= width/3 {
+			if released && a.phoneEdge.X >= phoneBackMinPull && (a.phoneEdge.X >= width*phoneBackCommit || projected.X >= width*0.32) {
 				return ui.Point{X: width}
 			}
 			return ui.Point{}
@@ -144,42 +146,24 @@ func (a *app) phoneBackGesture(page ui.Element, width float32) (float32, bool) {
 		Animation: phonePageSettle,
 	})
 	shown := clampL(page.DragOffset().X, 0, width)
+	if page.Dragging() {
+		if !a.phoneBackArmed && shown >= width*phoneBackCommit {
+			a.phoneBackArmed = true
+			mygo.Haptics.Selection()
+		} else if a.phoneBackArmed && shown < width*(phoneBackCommit-0.04) {
+			a.phoneBackArmed = false
+		}
+	} else {
+		a.phoneBackArmed = false
+	}
 	// Draggable writes the destination to phoneEdge on release. Wait
 	// for the painted page to reach it before consuming the history entry.
 	done := !page.Dragging() && a.phoneEdge.X == width && shown >= width-0.5
 	return shown / width, done
 }
 
-// phoneDrawerGesture makes a tab's root page follow a finger going right
-// to show the drawer under it, which rests open past halfway or thrown.
-// It returns how far the page has moved aside.
-func (a *app) phoneDrawerGesture(page ui.Element, dw float32) float32 {
-	page.Draggable(&a.phoneDrawer, ui.DraggableOptions{
-		Axis:   ui.Horizontal,
-		Bounds: &ui.Rect{W: dw},
-		Rigid:  true,
-		Snap: func(projected ui.Point) ui.Point {
-			if projected.X >= dw/2 {
-				if a.phoneDrawer.X < dw {
-					mygo.Haptics.Selection()
-				}
-				return ui.Point{X: dw}
-			}
-			return ui.Point{}
-		},
-		Animation: phoneDrawerSettle,
-	})
-	return clampL(page.DragOffset().X, 0, dw)
-}
-
-// openPhoneDrawer slides the drawer open, as the avatar does.
-func (a *app) openPhoneDrawer(w float32) {
-	a.phoneDrawer = ui.Point{X: phoneDrawerWidth(w)}
-	mygo.Haptics.Selection()
-}
-
 // phoneSwipeRail lies along the page's left edge, over anything that
-// scrolls across, so a swipe from the edge always takes the page.
+// scrolls across, so a swipe from the left 24pt bezel always takes the page.
 func (a *app) phoneSwipeRail(c *ui.Context, top, bottom float32) {
 	rail := ui.Box(c.Key("swipe-rail")).Absolute().Top(top + 44).Left(0).Bottom(bottom).
 		Width(phoneBackReach).ZIndex(5).KeepFocus().AccessHidden(true)
@@ -187,7 +171,7 @@ func (a *app) phoneSwipeRail(c *ui.Context, top, bottom float32) {
 	// to that scroller while the page is at rest.
 	scroll := a.ps()
 	rail.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputScroll || abs32(ev.DY) <= abs32(ev.DX) || a.phoneEdge.X != 0 || a.phoneDrawer.X != 0 || scroll.MaxY <= 0 {
+		if ev.Kind != ui.InputScroll || abs32(ev.DY) <= abs32(ev.DX) || a.phoneEdge.X != 0 || scroll.MaxY <= 0 {
 			return false
 		}
 		scroll.Y = clampL(scroll.Y+ev.DY, 0, scroll.MaxY)
@@ -205,14 +189,12 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 		pages.Cache().AccessHidden(true)
 	}
 	pages.Children(func() {
-		// The deck lets the pointer through to the drawer beside a page
-		// moved aside; the pages take it themselves.
 		deck := ui.Column(c.Key("phone-deck")).Fill().Clip().PassThrough()
 		reduced := c.Preferences().ReduceMotion
 		lastTab := ui.Local(deck, "last-tab", func() pageKind { return a.phoneTab })
 		travel := float32(0)
 		if *lastTab != a.phoneTab {
-			travel = 12
+			travel = 16
 			if phoneTabIndex(a.phoneTab) < phoneTabIndex(*lastTab) {
 				travel = -travel
 			}
@@ -224,21 +206,11 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 		if a.phoneNavFor == key {
 			navMotion = a.phoneNavMotion
 		}
-		swipe := phoneSwipeNone
-		if !covered && bottom <= 120 && w > 0 {
-			swipe = phoneSwipeDrawer
-			if len(a.history) > 0 {
-				swipe = phoneSwipeBack
-			}
-		}
-		if swipe != phoneSwipeBack {
+		canSwipeBack := a.phoneCanSwipeBack(covered, bottom, w)
+		if !canSwipeBack {
 			a.phoneEdge = ui.Point{}
+			a.phoneBackArmed = false
 		}
-		if swipe != phoneSwipeDrawer {
-			a.phoneDrawer = ui.Point{}
-		}
-		dw := phoneDrawerWidth(w)
-		var drawer float32
 		if !reduced {
 			switch navMotion {
 			case 1:
@@ -247,49 +219,43 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 				deck.ChildExit(ui.Motion{XPercent: 100})
 			default:
 				if travel != 0 {
-					deck.ChildExit(ui.Motion{X: -travel})
+					deck.ChildExit(ui.Motion{XPercent: -travel * 0.75, Opacity: 0})
 				}
 			}
 		}
 		var popped bool
 		deck.Children(func() {
 			motion := func(page ui.Element) {
-				switch swipe {
-				case phoneSwipeBack:
+				if canSwipeBack {
 					progress, popped = a.phoneBackGesture(page, w)
-				case phoneSwipeDrawer:
-					drawer = a.phoneDrawerGesture(page, dw)
 				}
 				switch {
 				case covered:
 					page.Transition(phonePageStill)
-				case progress > 0 || drawer > 0:
+				case progress > 0:
 					page.Transition(phonePageStill)
-					page.Shadow(-8, 0, 20, 0, ui.RGBA(0, 0, 0, 0.14*max(1-progress, drawer/dw)))
+					page.Shadow(-10, 0, 26, 0, ui.RGBA(0, 0, 0, 0.22*(1-progress)))
 				case !reduced:
 					switch navMotion {
 					case 1:
-						page.ZIndex(1).Transition(ui.ElementTransition{Animation: &pageSwipe, Enter: &ui.Motion{XPercent: 100}, Exit: &ui.Motion{Opacity: 0}})
+						page.ZIndex(1).Transition(ui.ElementTransition{Animation: &phoneFullExpandAnim, Enter: &ui.Motion{XPercent: 100}, Exit: &ui.Motion{Opacity: 0}})
 					case -1:
-						page.ZIndex(-1).Transition(ui.ElementTransition{Animation: &pageSwipe, Enter: &ui.Motion{XPercent: -25, Opacity: 0.82}, Exit: &ui.Motion{Opacity: 0}})
+						page.ZIndex(-1).Transition(ui.ElementTransition{Animation: &phoneFullExpandAnim, Enter: &ui.Motion{XPercent: -25, Opacity: 0.82}, Exit: &ui.Motion{Opacity: 0}})
 					default:
-						page.Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: &ui.Motion{X: travel}, Exit: &ui.Motion{Opacity: 0}})
+						page.Transition(ui.ElementTransition{
+							Animation:    &phonePillSettle,
+							ExitDuration: 130 * time.Millisecond,
+							Enter:        &ui.Motion{XPercent: travel, Opacity: 0},
+							Exit:         &ui.Motion{Opacity: 0},
+						})
 					}
 				default:
 					page.Transition(phonePageStill)
 				}
 			}
 			over := func() {
-				if swipe == phoneSwipeNone {
-					return
-				}
-				a.phoneSwipeRail(c, top, bottom)
-				if drawer > 0 {
-					// The page aside closes the drawer when tapped, and a
-					// swipe on it pushes it back.
-					ui.ButtonBase(c.Key("drawer-scrim")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(20).
-						Background(ui.RGBA(0, 0, 0, 0.18*drawer/dw)).FocusRing(false).Label("关闭侧栏").
-						OnClick(func() { a.phoneDrawer = ui.Point{} })
+				if canSwipeBack {
+					a.phoneSwipeRail(c, top, bottom)
 				}
 			}
 			if progress > 0 {
@@ -298,19 +264,16 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 				a.phonePage(c, prev, prevScrollKey, top, true, func(page ui.Element) {
 					page.Transition(phonePageStill)
 					if !reduced {
-						page.Translate(-w*0.25*(1-progress), 0).DrawOver(func(p *ui.Painter, r ui.Rect) {
-							p.Fill(r, ui.RGBA(0, 0, 0, 0.10*(1-progress)), 0)
+						page.Translate(-w*0.24*(1-progress), 0).DrawOver(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(r, ui.RGBA(0, 0, 0, 0.14*(1-progress)), 0)
 						})
 					}
 				}, nil)
 			}
 			a.phonePage(c, key, scrollKey, top, false, motion, over)
 		})
-		if drawer > 0 {
-			a.phoneDrawerPanel(c, drawer, dw)
-		}
 		if bottom <= 120 {
-			a.phoneDock(c, tr, bottom, covered, drawer)
+			a.phoneDock(c, tr, bottom, covered)
 		}
 		// On iOS the system draws Now Playing around the Dynamic Island.
 		if connectNativePlayback == nil {
@@ -325,7 +288,7 @@ func (a *app) phonePages(c *ui.Context, tr *netease.Track, covered bool) {
 }
 
 // phonePage draws one page of the deck. over paints on top of it, after its
-// bars: the drawer's scrim and the edge's swipe rail.
+// bars: the left edge's swipe rail.
 func (a *app) phonePage(c *ui.Context, key phonePageKey, scrollKey phoneScrollKey, top float32, preview bool, motion func(ui.Element), over func()) {
 	page := ui.Column(c.Key(key)).Grow(1).MinHeight(0).MinWidth(0).Background(a.pal.bg)
 	if preview {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -512,7 +513,6 @@ func (a *app) phonePlaylistActionsSheet(c *ui.Context) {
 	}
 	pl := a.editable(id)
 	mine := pl != nil
-	height := float32(224)
 	if !mine {
 		i := slices.IndexFunc(a.saved, func(pl netease.Playlist) bool { return pl.ID == id })
 		if i < 0 {
@@ -520,7 +520,14 @@ func (a *app) phonePlaylistActionsSheet(c *ui.Context) {
 			return
 		}
 		pl = &a.saved[i]
-		height = 166
+	}
+	canSort := mine && a.canSortPlaylist(a.playlists[id])
+	height := float32(218)
+	if mine {
+		height = 274
+		if canSort {
+			height = 326
+		}
 	}
 	dismiss := func() { a.phonePlaylistTarget = 0 }
 	fg := a.pal.text
@@ -530,12 +537,34 @@ func (a *app) phonePlaylistActionsSheet(c *ui.Context) {
 				a.cover(c, pl.Cover(), 120, 40, 6)
 				ui.Text(c, pl.Name).Grow(1).MinWidth(0).FontSize(16).FontWeight(700).SingleLine()
 			})
-			a.playlistManagementActions(pl, mine, func(label string, run func()) {
-				phoneOptionRow(c.Key(label), label, nil, nil, fg, func() {
+			if canSort {
+				phoneOptionRow(c.Key("sort"), "排序歌单", iconUpDown, nil, fg, func() {
 					dismiss()
-					run()
+					a.startSorting(id)
 				})
-			}, func() { phoneOptionDivider(c.Key("actions-divider"), fg) })
+			}
+			phoneOptionRow(c.Key("share"), "分享歌单", iconShare, nil, fg, func() {
+				dismiss()
+				copyText(fmt.Sprintf("https://music.163.com/playlist?id=%d", pl.ID))
+				a.toast = "已复制链接"
+			})
+			if mine {
+				phoneOptionRow(c.Key("rename"), "重命名…", nil, nil, fg, func() {
+					dismiss()
+					a.startRename(pl)
+				})
+				phoneOptionDivider(c.Key("actions-divider"), fg)
+				phoneOptionRow(c.Key("delete"), "删除歌单…", iconTrash, nil, fg, func() {
+					dismiss()
+					a.confirmDelete(pl)
+				})
+				return
+			}
+			phoneOptionDivider(c.Key("actions-divider"), fg)
+			phoneOptionRow(c.Key("unsave"), "取消收藏", iconTrash, nil, fg, func() {
+				dismiss()
+				a.toggleSaved(*pl)
+			})
 		})
 	})
 }

@@ -54,11 +54,15 @@ func (a *app) refreshFeed() {
 
 // phoneFeed is the 动态 tab: the events of those the listener follows.
 func (a *app) phoneFeed(c *ui.Context) {
+	top, bottom := a.insets(c)
+	topPad := top + pageGap
+	if a.phoneInlineRoot() {
+		topPad = top + 8
+	}
 	if a.profile != nil && a.feedPage.loaded && len(a.feedEvents) > 0 {
-		top, bottom := a.insets(c)
 		pad := a.pagePadding()
 		scroll := a.ps()
-		a.underTop = scroll.Y > 0
+		a.underTop = scroll.Y > 36
 		// Rows out of view are not built, their marks with them: the end
 		// mark corrects this while the last row shows, and content is
 		// under the player whenever it doesn't.
@@ -69,7 +73,7 @@ func (a *app) phoneFeed(c *ui.Context) {
 			case 0:
 				ui.Column(c).Children(func() {
 					a.startMark(c)
-					a.heading(c, "动态", "")
+					ui.Text(c, "动态").FontSize(32).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
 				})
 			case len(events) + 1:
 				ui.Column(c).Children(func() {
@@ -80,12 +84,14 @@ func (a *app) phoneFeed(c *ui.Context) {
 				e := &events[i-1]
 				a.event(c.Key(e.ID), e)
 			}
-		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+		}).Grow(1).TrackScroll(scroll).Padding(topPad, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
 		return
 	}
 	p := a.pal
-	a.scrollPage(c, func() {
-		a.heading(c, "动态", "")
+	ui.Scroll(c.Key("feed-empty")).TrackScroll(a.ps()).Grow(1).Padding(topPad, a.pagePadding(), bottom+32, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+		a.startMark(c)
+		defer a.endMark(c)
+		ui.Text(c, "动态").FontSize(32).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
 		switch {
 		case a.profile == nil:
 			ui.Column(c).Grow(1).Center().Padding(60, 0).Gap(18).Children(func() {

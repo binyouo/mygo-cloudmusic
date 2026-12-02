@@ -30,7 +30,7 @@ type phoneNavigation struct {
 }
 
 func (a *app) switchPhoneTab(page pageKind) {
-	a.phoneEdge, a.phoneDrawer = ui.Point{}, ui.Point{}
+	a.phoneEdge, a.phoneBackArmed = ui.Point{}, false
 	if page == a.phoneTab {
 		// Tapping the tab again pops its navigation to the root, as
 		// Apple's tabs do; at the root already, it scrolls back to the top.
@@ -152,26 +152,30 @@ func phonePressScale(c *ui.Context, e ui.Element, amount float32) {
 
 const (
 	phoneDockInset    = 16
-	phoneDockGap      = 7
+	phoneDockGap      = 8
 	phonePlayerCorner = 36
 	phoneMiniSize     = 56
-	phoneMiniRadius   = 21
+	phoneMiniRadius   = 22
 	phoneTabHeight    = 58
 )
 
 // phoneDock floats over the current tab and gives Now Playing a measured
-// destination to return to.
-func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covered bool, drawer float32) {
+// destination to return to, pairing the 4-tab Liquid Glass capsule with
+// the standalone floating Search orb.
+func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covered bool) {
+	p := a.pal
 	_, right, _, left := phoneSafeArea(c)
 	winW, _ := c.Size()
 	inset := max(phoneDockInset, (winW-left-right-560)/2)
-	dock := ui.Column(c.Key("phone-dock")).Absolute().Left(left + inset).Right(right + inset).
-		Bottom(max(10, bottom-14)).Gap(phoneDockGap).AccessHidden(covered || drawer > 0)
-	if drawer > 0 {
-		// The dock goes aside with the page; a tap on it closes the
-		// drawer through the page's scrim under it.
-		dock.Translate(drawer, 0).IgnoreInput(true)
+	foot := max(10, bottom-14)
+	if !covered {
+		edge := ui.Box(c.Key("phone-bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).
+			Height(bottom + a.phoneDockHeight(bottom)).PassThrough().
+			Material(glass.ScrollEdge{Bottom: true, Background: p.bg})
+		edge.Opacity(edgeShown(edge, a.underBottom))
 	}
+	dock := ui.Column(c.Key("phone-dock")).Absolute().Left(left + inset).Right(right + inset).
+		Bottom(foot).Gap(phoneDockGap).AccessHidden(covered)
 	dock.Children(func() {
 		if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
 			a.phoneSortBar(c)
@@ -179,18 +183,41 @@ func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covere
 		if tr != nil {
 			a.phoneMiniPlayer(c, tr)
 		}
-		a.phoneTabBar(c.Key("phone-tabs"))
+		totalW := min(winW-left-right-2*inset, 560)
+		ui.Row(c.Key("dock-bar")).Gap(8).AlignItems(ui.Center).Children(func() {
+			a.phoneTabBar(c.Key("phone-tabs"), max(1, totalW-phoneTabHeight-8))
+			a.phoneSearchOrb(c.Key("search-orb"))
+		})
 	})
 }
 
-// phoneSortButton enters the playlist's sort session, where songs are
-// chosen and moved, and nothing reaches NetEase until Done.
-func (a *app) phoneSortButton(c *ui.Context) {
+// phoneSearchOrb is the standalone circular Liquid Glass search button at
+// the right of the dock, reachable from every page with one thumb.
+func (a *app) phoneSearchOrb(c *ui.Context) {
 	p := a.pal
-	b := ui.ButtonBase(c.Key("sort-playlist")).Height(32).PaddingX(12).Radius(16).Center().
-		Material(glass.Glass{Interactive: true, Tint: p.accent.Alpha(0.9)}).Label("排序歌单").
-		OnClick(func() { a.startSorting(a.route.id) })
-	b.Children(func() { ui.Text(c, "排序").FontSize(13).FontWeight(650).TextColor(p.onAccent) })
+	active := a.route.page == pageSearch
+	var tint ui.Color
+	fg := p.text
+	if active {
+		tint, fg = p.accent.Alpha(0.88), p.onAccent
+	}
+	orb := ui.ButtonBase(c).Size(phoneTabHeight, phoneTabHeight).Shrink(0).Radius(phoneTabHeight / 2).Center().
+		Material(liquidGlass{Interactive: true, Tint: tint}).
+		Shadow(0, 6, 24, -6, glassShadowColor(p.dark)).
+		Label("搜索歌曲、歌手、播客").TextColor(fg).
+		OnClick(func() {
+			a.phoneSearchEditing = true
+			mygo.Haptics.Light()
+			if a.route.page == pageSearch {
+				a.searchBox.Focus(c)
+				return
+			}
+			a.open(route{page: pageSearch})
+		})
+	phonePressScale(c, orb, 0.91)
+	orb.Children(func() {
+		ui.Icon(c, iconSearch).Size(21, 21)
+	})
 }
 
 // phoneSortBar sits above the dock while sorting: it says what is chosen
@@ -199,8 +226,8 @@ func (a *app) phoneSortButton(c *ui.Context) {
 func (a *app) phoneSortBar(c *ui.Context) {
 	p := a.pal
 	s := &a.sorting
-	bar := ui.Row(c.Key("sort-bar")).Height(48).Shrink(0).PaddingX(14).Gap(10).Radius(16).AlignItems(ui.Center).
-		Material(glass.Glass{Tint: p.bg.Alpha(0.55)}).Shadow(0, 8, 24, -10, p.cardShade)
+	bar := ui.Row(c.Key("sort-bar")).Height(48).Shrink(0).PaddingX(16).Gap(10).Radius(24).AlignItems(ui.Center).
+		Material(liquidGlass{}).Shadow(0, 6, 24, -6, glassShadowColor(p.dark))
 	bar.Children(func() {
 		if s.track != 0 {
 			ui.Text(c, "已选 1 首").FontSize(13).FontWeight(650).TextColor(p.text)
@@ -242,29 +269,68 @@ func phoneTabIndex(page pageKind) int {
 	return 0
 }
 
-func (a *app) phoneTabBar(c *ui.Context) {
+func (a *app) phoneTabBar(c *ui.Context, fallbackW float32) {
 	const padding = float32(4)
+	const outerRadius = phoneTabHeight / 2
+	const innerRadius = outerRadius - padding // Concentric: 29 - 4 = 25
 	p := a.pal
-	bar := ui.Row(c.Key("tab-capsule")).Height(phoneTabHeight).Radius(23).Padding(padding).
-		Material(glass.Glass{Tint: p.bg.Alpha(0.52)}).Shadow(0, 6, 20, -9, p.cardShade)
+	bar := ui.Row(c.Key("tab-capsule")).Grow(1).MinWidth(0).Height(phoneTabHeight).Radius(outerRadius).Padding(padding).
+		Material(liquidGlass{}).Shadow(0, 6, 24, -6, glassShadowColor(p.dark))
 	drag := ui.Local(bar, "drag", func() phoneTabDrag { return phoneTabDrag{from: -1, last: -1} })
 	width := bar.LayoutBounds().W
 	if width <= 0 {
-		winW, _ := c.Size()
-		_, right, _, left := phoneSafeArea(c)
-		width = min(winW-left-right-2*phoneDockInset, 560)
+		width = fallbackW
 	}
 	slotW := max(1, (width-2*padding)/float32(len(phoneTabs)))
+	selected := phoneTabIndex(a.phoneTab)
+	onSearch := a.route.page == pageSearch
+
+	showLens := !onSearch || drag.horizontal()
+	slot := float32(selected)
+	instant := false
+	liftTarget := float32(0)
+	if drag.horizontal() {
+		slot = drag.slot(slotW)
+		instant = true
+		liftTarget = 1
+	}
+	baseH := float32(phoneTabHeight - 2*padding)
+	targetL := padding + 1 + slot*slotW
+	targetR := targetL + max(1, slotW-2)
+	pill := phoneElasticPillRect(bar, targetL, targetR, padding, baseH, instant)
+	lift := bar.AnimateTo("drag-lift", liftTarget, ui.Snappy)
+	if showLens {
+		if lift > 0 {
+			growX, growY := 2.5*lift, 1.8*lift
+			pill = ui.Rect{X: pill.X - growX, Y: pill.Y - growY, W: pill.W + 2*growX, H: pill.H + 2*growY}
+		}
+		a.phoneTabPillRect = pill
+	} else {
+		a.phoneTabPillRect = ui.Rect{}
+	}
+	dark := p.dark
+	bar.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if !showLens || pill.W <= 0 || pill.H <= 0 {
+			return
+		}
+		box := ui.Rect{X: r.X + pill.X, Y: r.Y + pill.Y, W: pill.W, H: pill.H}
+		rad := min(innerRadius+2*lift, min(box.W, box.H)*0.5)
+		if !dark {
+			pt.Shadow(box, rad, 0, 2, 10, -3, ui.RGBA(0, 0, 0, 0.08+0.06*lift))
+		}
+		liquidGlass{Kind: glassLens, Lift: lift}.PaintMaterial(pt, box, [4]float32{rad, rad, rad, rad})
+	})
+
 	bar.Children(func() {
-		selected := phoneTabIndex(a.phoneTab)
 		held := false
 		for i, tab := range phoneTabs {
+			isSel := i == selected && !onSearch
 			fg := p.text
-			if i == selected {
+			if isSel {
 				fg = p.accent
 			}
-			b := ui.ButtonBase(c.Key(tab.page)).Column().Grow(1).Basis(0).MinWidth(0).Radius(18).Center().
-				Role(ui.RoleTab).Checked(i == selected).Label(tab.title).TextColor(fg).
+			b := ui.ButtonBase(c.Key(tab.page)).Column().Grow(1).Basis(0).MinWidth(0).Radius(innerRadius).Center().
+				Role(ui.RoleTab).Checked(isSel).Label(tab.title).TextColor(fg).
 				OnClick(func() { a.switchPhoneTab(tab.page) })
 			if dx, dy, ok := b.Dragged(); ok {
 				held = true
@@ -284,18 +350,30 @@ func (a *app) phoneTabBar(c *ui.Context) {
 				projected := *drag
 				projected.dx += vx * 0.10
 				i := int(math.Round(float64(projected.slot(slotW))))
-				if i != selected {
+				if i != selected || onSearch {
 					a.switchPhoneTab(phoneTabs[i].page)
 				}
 			}
+			// Adjacent tabs shift subtly outward via paint-only Pose while the
+			// active tab's label stands slightly taller — zero layout reflow.
+			neighborShift := float32(0)
+			if !onSearch && i != selected {
+				if i < selected {
+					neighborShift = -2.5
+				} else {
+					neighborShift = 2.5
+				}
+			}
 			b.Children(func() {
-				pose := ui.Pose{}
+				pose := ui.Pose{X: neighborShift, Scale: 1}
 				if b.Pressed() {
 					pose.Scale = 0.90
+				} else if isSel {
+					pose.Scale = 1.03
 				}
-				label := ui.Column(c).Center().Gap(3).AnimatePose(pose, phoneTabSnap)
+				label := ui.Column(c).Center().Gap(3).AnimatePose(pose, phonePillSettle)
 				label.Children(func() {
-					ui.Icon(c, tab.icon).Size(21, 21)
+					ui.Icon(c, tab.icon).Size(20, 20)
 					ui.Text(c, tab.title).FontSize(10).FontWeight(600)
 				})
 			})
@@ -303,16 +381,6 @@ func (a *app) phoneTabBar(c *ui.Context) {
 		if !held {
 			*drag = phoneTabDrag{from: -1, last: -1}
 		}
-		slot, motion := float32(phoneTabIndex(a.phoneTab)), phoneTabSnap
-		pose := ui.Pose{}
-		if drag.horizontal() {
-			slot, motion = drag.slot(slotW), phoneTabTouch
-			pose.Scale = 0.94
-		}
-		pose.X = slot * slotW
-		ui.Box(c.Key("selected-tab")).Absolute().Left(padding+1).Top(padding).Bottom(padding).
-			Width(max(1, slotW-2)).Radius(18).ZIndex(-1).IgnoreInput(true).AccessHidden(true).
-			Background(p.accent.Alpha(0.13)).AnimatePose(pose, motion)
 	})
 }
 
@@ -327,35 +395,63 @@ func (a *app) phoneHeaderInFlow() bool {
 	return a.route.page == pageSearch || (a.route.page == pagePlaylist && a.phonePlaylistSearch && a.phonePreviewScroll == nil)
 }
 
+// phoneDetailBackdrop reports whether the current route begins with a dark
+// blurred artwork header behind the top navigation bar.
+func (a *app) phoneDetailBackdrop() bool {
+	switch a.route.page {
+	case pagePlaylist, pageAlbum, pagePodcast, pageArtist, pageUser, pageDaily:
+		return true
+	}
+	return false
+}
+
 // phoneNavBar is the collapsing bar over the top of the phone's pages:
-// clear at rest, frosting as content scrolls under it, when its inline
-// title fades in.
+// on inline root tabs it stays completely clear at rest (no hollow band)
+// and frosts in once scrolled; on pushed pages it carries Back and the
+// page's single canonical toolbar actions.
 func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 	p := a.pal
-	edge := ui.Box(c.Key("phone-top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 44).PassThrough()
+	sorting := a.route.page == pagePlaylist && a.sortingFor(a.route.id)
+	inlineRoot := !canBack && a.phoneInlineRoot()
+	edge := ui.Box(c.Key("phone-top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 56).PassThrough()
 	var shown float32
-	if a.route.page == pagePlaylist || a.route.page == pageAlbum {
-		shown = clamp01(a.ps().Y / 44)
-		edge.Background(p.bg.Alpha(shown))
-	} else {
-		edge.Material(glass.ScrollEdge{Hard: true, Background: p.bg})
+	switch {
+	case a.route.page == pagePlaylist || a.route.page == pageAlbum || a.route.page == pagePodcast:
+		shown = clamp01(a.ps().Y / 56)
+		edge.Material(phoneTopEdge{Background: p.bg})
+		edge.Opacity(shown)
+	case a.route.page == pageMessages && a.route.id == 0:
+		// Compact pushed inbox header: always shows its inline title.
+		shown = 1
+		edge.Material(phoneTopEdge{Background: p.bg})
+		edge.Opacity(edgeShown(edge, a.underTop))
+	default:
+		edge.Material(phoneTopEdge{Background: p.bg})
 		shown = edgeShown(edge, a.underTop)
 		edge.Opacity(shown)
 	}
-	if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+	if sorting {
 		shown = 1
+		edge.Opacity(1)
 	}
-	if title := a.phoneTitle(); title != "" && a.route.page != pageHome {
-		ui.Box(c).Absolute().Top(top).Left(56).Right(56).Height(44).Center().PassThrough().Children(func() {
-			ui.Text(c, title).FontSize(17).FontWeight(600).SingleLine().Opacity(shown)
+	if inlineRoot && shown <= 0.01 {
+		return
+	}
+	titleOpacity := shown
+	if a.route.page == pageMessages && a.route.id == 0 {
+		titleOpacity = 1
+	}
+	if title := a.phoneTitle(); title != "" {
+		ui.Box(c).Absolute().Top(top).Left(60).Right(60).Height(44).Center().PassThrough().Children(func() {
+			ui.Text(c, title).FontSize(17).FontWeight(600).SingleLine().Opacity(titleOpacity)
 		})
 	}
-	padding, gap := float32(16), float32(10)
-	if a.route.page == pageHome {
-		padding, gap = a.pagePadding(), 8
+	onDark := a.phoneDetailBackdrop() && shown < 0.55 && !sorting
+	row := ui.Row(c).Absolute().Top(top).Left(0).Right(0).Height(44).PaddingX(16).Gap(8).AlignItems(ui.Center)
+	if inlineRoot {
+		row.Opacity(shown).PassThrough()
 	}
-	sorting := a.route.page == pagePlaylist && a.sortingFor(a.route.id)
-	ui.Row(c).Absolute().Top(top).Left(0).Right(0).Height(44).PaddingX(padding).Gap(gap).AlignItems(ui.Center).Children(func() {
+	row.Children(func() {
 		if sorting {
 			cancel := ui.ButtonBase(c.Key("sort-cancel")).Height(36).PaddingX(6).Radius(18).Label("取消排序").OnClick(a.cancelSorting)
 			if a.sorting.sending {
@@ -363,15 +459,7 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 			}
 			cancel.Children(func() { ui.Text(c, "取消").FontSize(15).TextColor(p.accent) })
 		} else if canBack {
-			a.phoneGlassButton(c.Key("back"), iconBack, "返回", a.back)
-		} else if a.route.page != pageHome {
-			// Every tab's root keeps the drawer within reach, as the
-			// home bar's does — mail doesn't wait on one page alone.
-			a.phoneAccountButton(c)
-		}
-		if a.route.page == pageHome {
-			a.phoneHomeBar(c)
-			return
+			a.phoneGlassButtonStyled(c.Key("back"), iconBack, "返回", onDark, a.back)
 		}
 		ui.Spacer(c)
 		if sorting {
@@ -386,35 +474,115 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 			done.Children(func() { ui.Text(c, label).FontSize(15).FontWeight(650).TextColor(p.accent) })
 			return
 		}
+		if inlineRoot {
+			return
+		}
 		switch a.route.page {
 		case pagePlaylist:
 			if pl := a.playlists[a.route.id]; pl != nil {
-				a.phoneGlassButton(c.Key("search-playlist"), iconSearch, "在歌单内搜索", func() {
-					a.phonePlaylistSearch, a.phonePlaylistEditing = true, true
-					a.ls().ScrollTo(0, ui.Start)
-				})
-				if a.canSortPlaylist(pl) {
-					a.phoneSortButton(c)
-				}
+				a.phonePlaylistToolbar(c, pl, onDark)
 			}
-		case pageLibrary:
-			a.phoneGlassButton(c.Key("settings"), iconSettings, "设置", a.openSettings)
+		case pageMessages:
+			if a.route.id == 0 && a.route.section == messagePrivate && a.profile != nil {
+				a.phoneReadAllPill(c)
+			}
 		}
 	})
 }
 
-// phoneGlassButton is one of the round glass buttons of the navigation
-// bar. The faint tint gives the disc a body: untinted glass over a plain
-// background shows nothing but its rim, which reads as a broken ring.
-func (a *app) phoneGlassButton(c *ui.Context, icon *ui.SVG, label string, onClick func()) ui.Element {
-	tint := ui.RGBA(120, 120, 128, 0.13)
-	if a.pal.dark {
-		tint = ui.RGBA(255, 255, 255, 0.15)
+// phonePlaylistToolbar renders the playlist page's top-right actions as one
+// unified Liquid Glass capsule: in-playlist search plus, when the listener
+// owns or saved the playlist, its unified ••• menu.
+func (a *app) phonePlaylistToolbar(c *ui.Context, pl *netease.Playlist, onDark bool) {
+	canManage := a.editable(pl.ID) != nil || (a.savable(pl) && a.isSaved(pl))
+	if !canManage {
+		a.phoneGlassButtonStyled(c.Key("search-playlist"), iconSearch, "在歌单内搜索", onDark, func() {
+			a.phonePlaylistSearch, a.phonePlaylistEditing = true, true
+			a.ls().ScrollTo(0, ui.Start)
+		})
+		return
 	}
-	return ui.ButtonBase(c).Size(36, 36).Radius(18).Center().Material(glass.Glass{Interactive: true, Tint: tint}).
-		Label(label).TextColor(a.pal.text).OnClick(onClick).Children(func() {
+	p := a.pal
+	fg := p.text
+	kind := glassRegular
+	if onDark {
+		fg = white
+		kind = glassClear
+	}
+	pill := ui.Row(c.Key("playlist-toolbar")).Height(36).PaddingX(4).Gap(2).Radius(18).AlignItems(ui.Center).
+		Material(liquidGlass{Kind: kind, OnDark: onDark})
+	if !onDark {
+		pill.Shadow(0, 4, 14, -4, glassShadowColor(p.dark))
+	}
+	pill.Children(func() {
+		search := ui.ButtonBase(c.Key("search-playlist")).Size(34, 30).Radius(15).Center().
+			Label("在歌单内搜索").TextColor(fg).OnClick(func() {
+			a.phonePlaylistSearch, a.phonePlaylistEditing = true, true
+			a.ls().ScrollTo(0, ui.Start)
+		})
+		phonePressScale(c, search, 0.91)
+		search.Children(func() { ui.Icon(c, iconSearch).Size(17, 17) })
+
+		ui.Box(c).Width(0.5).Height(14).Background(fg.Alpha(0.18)).AccessHidden(true)
+
+		more := ui.ButtonBase(c.Key("playlist-more")).Size(34, 30).Radius(15).Center().
+			Label("歌单操作：" + pl.Name).TextColor(fg).OnClick(func() {
+			a.phonePlaylistTarget = pl.ID
+		})
+		phonePressScale(c, more, 0.91)
+		more.Children(func() { ui.Icon(c, iconMore).Size(17, 17) })
+	})
+}
+
+// phoneReadAllPill sits in the compact top bar of the phone's 私信 inbox.
+func (a *app) phoneReadAllPill(c *ui.Context) {
+	p := a.pal
+	label := "全部已读"
+	if a.msgCleaning {
+		label = "正在清理…"
+	}
+	b := ui.ButtonBase(c.Key("read-all")).Height(34).PaddingX(12).Radius(17).Gap(5).AlignItems(ui.Center).
+		Material(liquidGlass{Interactive: true}).
+		Shadow(0, 4, 14, -4, glassShadowColor(p.dark)).
+		Label(label).Disabled(a.msgCleaning)
+	if a.msgCleaning {
+		b.Opacity(0.45)
+	}
+	phonePressScale(c, b, 0.94)
+	b.Children(func() {
+		ui.Icon(c, iconCheck).Size(14, 14).TextColor(p.accent)
+		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(p.text).SingleLine()
+	})
+	if b.Clicked() {
+		a.readAllMessages()
+	}
+}
+
+// phoneGlassButton is one of the round Liquid Glass buttons of the phone's
+// headers and navigation bars.
+func (a *app) phoneGlassButton(c *ui.Context, icon *ui.SVG, label string, onClick func()) ui.Element {
+	return a.phoneGlassButtonStyled(c, icon, label, false, onClick)
+}
+
+func (a *app) phoneGlassButtonStyled(c *ui.Context, icon *ui.SVG, label string, onDark bool, onClick func()) ui.Element {
+	p := a.pal
+	fg := p.text
+	kind := glassRegular
+	if onDark {
+		fg = white
+		kind = glassClear
+	}
+	b := ui.ButtonBase(c).Size(36, 36).Radius(18).Center().
+		Material(liquidGlass{Kind: kind, Interactive: true, OnDark: onDark}).
+		Label(label).TextColor(fg).OnClick(onClick)
+	if !onDark {
+		b.Shadow(0, 4, 14, -4, glassShadowColor(p.dark))
+	}
+	phonePressScale(c, b, 0.92)
+	b.Children(func() {
 		ui.Icon(c, icon).Size(18, 18)
 	})
+	return b
 }
 
 // phoneTitle is the inline title of the collapsing navigation bar, which
@@ -721,72 +889,6 @@ func hotBadge(icon int) string {
 	return ""
 }
 
-func (a *app) phoneLibrary(c *ui.Context) {
-	p := a.pal
-	a.scrollPage(c, func() {
-		// The listener's own row doubles as the page's title.
-		if a.profile == nil {
-			b := ui.ButtonBase(c.Key("login")).Height(72).Gap(14).AlignItems(ui.Center).Label("登录网易云音乐").OnClick(a.openLogin)
-			if b.Pressed() {
-				b.Background(p.hover)
-			}
-			b.Children(func() {
-				ui.Box(c).Size(64, 64).Radius(32).Center().Background(p.hover).Children(func() {
-					ui.Icon(c, iconUser).Size(28, 28).TextColor(p.muted)
-				})
-				ui.Text(c, "立即登录").FontSize(20).FontWeight(700).Grow(1).SingleLine()
-				ui.Icon(c, iconForward).Size(15, 15).TextColor(p.muted)
-			})
-		} else {
-			id := a.profile.UserID
-			b := ui.ButtonBase(c.Key("profile")).Height(72).Gap(14).AlignItems(ui.Center).Label(a.profile.Nickname).
-				OnClick(func() { a.open(route{page: pageUser, id: id}) })
-			if b.Pressed() {
-				b.Background(p.hover)
-			}
-			b.Children(func() {
-				a.avatar(c, a.profile.AvatarURL, 64, p.hover)
-				ui.Text(c, a.profile.Nickname).FontSize(20).FontWeight(700).Grow(1).MinWidth(0).SingleLine()
-				ui.Icon(c, iconForward).Size(15, 15).TextColor(p.muted)
-			})
-			for i := range a.mine {
-				if a.mine[i].SpecialType == 5 {
-					a.phoneLikedCard(c, &a.mine[i])
-					break
-				}
-			}
-		}
-		a.phoneCategoryRow(c, iconNote, "本地音乐", func() { a.open(route{page: pageLocal}) })
-		if a.profile == nil {
-			return
-		}
-		// 创建 and 收藏 swap under the tabs; + makes a playlist of one's own.
-		ui.Row(c).AlignItems(ui.End).Margin(24, 0, 4, 0).Children(func() {
-			ui.Box(c).Grow(1).Children(func() {
-				a.phoneTabs(c, &a.phoneMineTab, "创建歌单", "收藏歌单")
-			})
-			if a.phoneMineTab == 0 {
-				b := ui.ButtonBase(c.Key("new-playlist")).Size(32, 32).Center().Label("新建歌单").
-					OnClick(func() { a.newPlaylist(nil) })
-				b.Children(func() {
-					ui.Icon(c, iconPlus).Size(20, 20).TextColor(p.accent)
-				})
-			}
-		})
-		if a.phoneMineTab == 0 {
-			var lists []netease.Playlist
-			for i := range a.mine {
-				if a.mine[i].SpecialType != 5 {
-					lists = append(lists, a.mine[i])
-				}
-			}
-			a.phonePlaylistRows(c, lists, true)
-		} else {
-			a.phonePlaylistRows(c, a.saved, true)
-		}
-	})
-}
-
 // phoneLikedCard is the 我喜欢的音乐 card of the 我的 page: an accent
 // heart square, the name over its count, and the heart-mode pill.
 func (a *app) phoneLikedCard(c *ui.Context, pl *netease.Playlist) {
@@ -856,56 +958,150 @@ func (a *app) phonePlaylistRows(c *ui.Context, lists []netease.Playlist, manage 
 	}
 }
 
-// phoneCategoryRow is one of the library's flush category rows: an accent
-// icon, the title, and a chevron, with a hairline under it from the
-// caller.
-func (a *app) phoneCategoryRow(c *ui.Context, icon *ui.SVG, title string, onClick func()) {
-	p := a.pal
-	b := ui.ButtonBase(c).Height(48).Gap(0).AlignItems(ui.Center).Label(title).OnClick(onClick)
-	if b.Pressed() {
-		b.Background(p.hover)
-	}
-	b.Children(func() {
-		ui.Box(c).Width(28).Children(func() {
-			ui.Icon(c, icon).Size(22, 22).TextColor(p.accent)
-		})
-		ui.Text(c, title).Grow(1).FontSize(17).SingleLine()
-		ui.Icon(c, iconForward).Size(13, 13).TextColor(p.faint)
-	})
-}
-
-// phoneUnderline is the Match the selected tab's underline shares as it
-// slides from one tab to the next.
-type phoneUnderline struct{}
-
-// phoneTabs is a row of underline text tabs, as the mobile app's: the
-// chosen one is bold with an accent underline that slides to it. It
-// reports whether the choice changed.
+// phoneTabs is a row of capsule tabs on the phone (artist, user, FM):
+// they share one elastic selection capsule that leads with its front edge,
+// compresses ~15% at peak stretch, and settles cleanly.
 func (a *app) phoneTabs(c *ui.Context, selected *int, labels ...string) bool {
 	p := a.pal
 	before := *selected
-	ui.Row(c).Gap(24).AlignItems(ui.End).Children(func() {
+	n := len(labels)
+	if n == 0 {
+		return false
+	}
+	const height, pad = 34, 3
+	row := ui.Row(c).Gap(2).Padding(pad).Radius(height / 2).AlignItems(ui.Center).
+		Background(p.hover).AlignSelf(ui.Start)
+	type tabGeom struct{ l, r float32 }
+	geoms := ui.Local(row, "tab-geoms", func() []tabGeom { return nil })
+	var targetL, targetR float32
+	if *selected >= 0 && *selected < len(*geoms) && (*geoms)[*selected].r > (*geoms)[*selected].l {
+		targetL, targetR = (*geoms)[*selected].l, (*geoms)[*selected].r
+	} else {
+		estW := float32(56)
+		targetL = pad + float32(*selected)*(estW+2)
+		targetR = targetL + estW
+	}
+	pill := phoneElasticPillRect(row, targetL, targetR, pad, height-2*pad, false)
+	dark := p.dark
+	pillFill := ui.RGB(255, 255, 255)
+	if dark {
+		pillFill = ui.RGBA(255, 255, 255, 0.18)
+	}
+	row.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if pill.W <= 0 || pill.H <= 0 {
+			return
+		}
+		box := ui.Rect{X: r.X + pill.X, Y: r.Y + pill.Y, W: pill.W, H: pill.H}
+		rad := box.H * 0.5
+		if !dark {
+			pt.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.12))
+		}
+		pt.Fill(box, pillFill, rad)
+		paintPillHighlight(pt, box, rad, dark)
+	})
+	rowR := row.LayoutBounds()
+	nextGeoms := make([]tabGeom, n)
+	row.Children(func() {
 		for i, l := range labels {
-			b := ui.ButtonBase(c.Key(l)).Column().AlignItems(ui.Center).Padding(6, 2, 0, 2).Gap(6).
-				Role(ui.RoleTab).Checked(i == *selected).Label(l)
+			on := i == *selected
+			b := ui.ButtonBase(c.Key(l)).Height(height - 2*pad).PaddingX(14).Radius((height - 2*pad) / 2).Center().
+				Role(ui.RoleTab).Checked(on).Label(l)
+			if br := b.LayoutBounds(); br.W > 0 && rowR.W > 0 {
+				nextGeoms[i] = tabGeom{l: br.X - rowR.X, r: br.X - rowR.X + br.W}
+			}
+			fg, weight := p.muted, 500
+			if on {
+				fg, weight = p.text, 650
+			}
 			b.Children(func() {
-				fg, weight := p.muted, 400
-				if i == *selected {
-					fg, weight = p.text, 600
-				}
-				ui.Text(c, l).FontSize(15).FontWeight(weight).TextColor(fg).SingleLine()
-				ui.Box(c).Size(16, 3).Radius(1.5).Children(func() {
-					if i == *selected {
-						bar := ui.Box(c).Fill().Radius(1.5).Background(p.accent)
-						if !c.Preferences().ReduceMotion {
-							bar.Transition(ui.ElementTransition{Match: phoneUnderline{}, Animation: &ui.Snappy})
-						}
-					}
-				})
+				ui.Text(c, l).FontSize(14).FontWeight(weight).TextColor(fg).SingleLine()
 			})
 			if b.Clicked() {
 				*selected = i
 			}
+		}
+	})
+	if len(nextGeoms) > 0 && nextGeoms[0].r > nextGeoms[0].l {
+		*geoms = nextGeoms
+	}
+	if *selected != before {
+		mygo.Haptics.Selection()
+		return true
+	}
+	return false
+}
+
+// phoneSegmented is a full-width iOS segmented control with an elastic
+// leading-edge-first raised pill (~15% height compression at peak stretch)
+// and concentric corner radii (outer 12 - inset 3 = inner 9).
+func (a *app) phoneSegmented(c *ui.Context, selected *int, labels []string, display ...string) bool {
+	p := a.pal
+	const height, inset, radius = 34, 3, 12
+	const innerRadius = radius - inset // Concentric: 12 - 3 = 9
+	track := ui.RGBA(118, 118, 128, 0.12)
+	pillFill := ui.RGB(255, 255, 255)
+	divider := ui.RGBA(60, 60, 67, 0.16)
+	if p.dark {
+		track = ui.RGBA(255, 255, 255, 0.08)
+		pillFill = ui.RGBA(255, 255, 255, 0.18)
+		divider = ui.RGBA(255, 255, 255, 0.12)
+	}
+	before := *selected
+	n := len(labels)
+	parts := ui.SegmentedBase(c, selected, n)
+	trackW := parts.Track.LayoutBounds().W
+	if trackW <= 2*inset {
+		winW, _ := c.Size()
+		trackW = max(120, winW-2*a.pagePadding())
+	}
+	segW := max(1, (trackW-2*inset)/float32(max(1, n)))
+	targetL := inset + float32(*selected)*segW
+	targetR := targetL + segW
+	pillLocal := phoneElasticPillRect(parts.Track, targetL, targetR, inset, height-2*inset, false)
+	a.phoneSegPillRect = pillLocal
+	dark := p.dark
+	parts.Track.Grow(1).MinWidth(0).Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(pt *ui.Painter, r ui.Rect) {
+		if n == 0 || r.W <= 2*inset {
+			return
+		}
+		realSegW := (r.W - 2*inset) / float32(n)
+		scaleX := realSegW / segW
+		pill := ui.Rect{
+			X: r.X + inset + (pillLocal.X-inset)*scaleX,
+			Y: r.Y + pillLocal.Y,
+			W: pillLocal.W * scaleX,
+			H: pillLocal.H,
+		}
+		for i := 1; i < n; i++ {
+			x := r.X + inset + float32(i)*realSegW
+			if x >= pill.X-4 && x <= pill.X+pill.W+4 {
+				continue
+			}
+			pt.Fill(ui.Rect{X: x - 0.5, Y: r.Y + 8, W: 0.8, H: r.H - 16}, divider, 0)
+		}
+		rad := min(float32(innerRadius), pill.H*0.5)
+		if !dark {
+			pt.Shadow(pill, rad, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.14))
+		}
+		pt.Fill(pill, pillFill, rad)
+		paintPillHighlight(pt, pill, rad, dark)
+	}).Children(func() {
+		for i, l := range labels {
+			shown := l
+			if i < len(display) && display[i] != "" {
+				shown = display[i]
+			}
+			on := i == *selected
+			seg := parts.Segment(i).Grow(1).Basis(0).MinWidth(0).Height(height - 2*inset).Center().Radius(innerRadius).Label(l)
+			weight := 500
+			fg := p.muted
+			if on {
+				weight = 650
+				fg = p.text
+			}
+			seg.Children(func() {
+				ui.Text(c, shown).FontSize(13.5).FontWeight(weight).TextColor(fg).FontFeatures("tnum").SingleLine()
+			})
 		}
 	})
 	if *selected != before {
@@ -952,8 +1148,9 @@ func (a *app) phoneMiniPlayer(c *ui.Context, tr *netease.Track) {
 		a.openPhonePlayer()
 	}
 	bar := ui.Row(c.Key("mini-player")).Height(phoneMiniSize).Shrink(0).Padding(0, 8).
-		AlignItems(ui.Center).Radius(phoneMiniRadius).Material(glass.Glass{Tint: p.bg.Alpha(0.42)}).
-		Shadow(0, 6, 20, -9, p.cardShade)
+		AlignItems(ui.Center).Radius(phoneMiniRadius).
+		Material(liquidGlass{}).
+		Shadow(0, 6, 24, -6, glassShadowColor(p.dark))
 	if r := bar.LayoutBounds(); r.W > 0 && r.H > 0 {
 		a.phonePlatter = r
 	}

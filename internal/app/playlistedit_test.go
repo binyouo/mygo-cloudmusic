@@ -636,6 +636,15 @@ func answerSort(t *testing.T, a *app, err error) {
 
 func enterSort(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
+	if a.phone {
+		pl := a.playlists[a.route.id]
+		if pl == nil {
+			t.Fatalf("missing playlist %d", a.route.id)
+		}
+		tapPhone(t, tt, "歌单操作："+pl.Name)
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+	}
 	if err := tt.Click("排序歌单"); err != nil {
 		t.Fatalf("no 排序 button: %v", err)
 	}

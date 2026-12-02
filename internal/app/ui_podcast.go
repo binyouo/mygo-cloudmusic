@@ -186,6 +186,10 @@ func (a *app) podcastPage(c *ui.Context) {
 		a.trackSkeleton(c, s, true, func(c *ui.Context) { a.playlistHeaderSkeleton(c, s) })
 		return
 	}
+	if a.phone {
+		a.podcastPhonePage(c, d)
+		return
+	}
 	pod := d.podcast
 	cur := a.pl.Current()
 	a.scrollPage(c, func() {
@@ -440,6 +444,58 @@ func (t *podcastTab) unsubscribed(id int64) {
 	t.subs = slices.DeleteFunc(t.subs, func(p netease.Podcast) bool { return p.ID == id })
 }
 
+// podcastPhonePage lays out a podcast detail page with the same immersive
+// blurred backdrop header and overlapping sheet as playlists and albums,
+// replacing the desktop 212×212 vertical stack.
+func (a *app) podcastPhonePage(c *ui.Context, d *podcastData) {
+	id := a.route.id
+	pod := d.podcast
+	cur := a.pl.Current()
+	kicker := "播客"
+	if pod.Category != "" {
+		kicker += " · " + pod.Category
+	}
+	meta := fmt.Sprintf("%d 期 · %s 人订阅", pod.ProgramCount, count(int(pod.SubCount)))
+	var openDJ func()
+	if pod.DJ.UserID != 0 {
+		openDJ = func() { a.open(route{page: pageUser, id: pod.DJ.UserID}) }
+	}
+	a.scrollPage(c, func() {
+		a.phoneDetailHeader(c, phoneDetail{
+			cover:       pod.PicURL,
+			kicker:      kicker,
+			title:       pod.Name,
+			creator:     pod.DJ.Nickname,
+			openCreator: openDJ,
+			meta:        meta,
+			desc:        strings.ReplaceAll(strings.TrimSpace(pod.Description), "\n", " "),
+			playLabel:   "播放最新一期",
+			count:       pod.ProgramCount,
+			play:        func() { a.playProgram(d, 0) },
+			actions: func() {
+				icon, label := iconPlus, "订阅"
+				if pod.Subed {
+					icon, label = iconCheck, "已订阅"
+				}
+				a.phoneDetailSegment(c, icon, label, func() { a.toggleSubscribe(d) }).
+					Disabled(d.subscribing)
+				phoneDetailDivider(c)
+				a.phoneDetailSegment(c, iconShare, "分享", func() {
+					copyText(fmt.Sprintf("https://music.163.com/djradio?id=%d", pod.ID))
+					a.toast = "已复制链接"
+				})
+			},
+		})
+		for i := range d.programs {
+			a.programRow(c.Key(d.programs[i].ID), d, i, cur)
+		}
+		a.pageFoot(c, &d.page, func() { a.loadPrograms(id) })
+		if d.page.loaded && len(d.programs) == 0 {
+			a.empty(c, "暂无节目")
+		}
+	})
+}
+
 func (a *app) podcastsPage(c *ui.Context) {
 	t := a.podcastTab
 	if !t.hotPage.loaded && !t.loading {
@@ -447,10 +503,18 @@ func (a *app) podcastsPage(c *ui.Context) {
 		return
 	}
 	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("podcasts")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+	topPad := top + pageGap
+	if a.phone && a.phoneInlineRoot() {
+		topPad = top + 8
+	}
+	ui.Scroll(c.Key("podcasts")).TrackScroll(a.ps()).Grow(1).Padding(topPad, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 		a.startMark(c)
 		defer a.endMark(c)
-		a.heading(c, "播客", "")
+		if a.phone {
+			ui.Text(c, "播客").FontSize(32).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
+		} else {
+			a.heading(c, "播客", "")
+		}
 		cols := a.columns(c, 150)
 		if !t.hotPage.loaded {
 			s := a.pageShimmer(c)
@@ -460,8 +524,31 @@ func (a *app) podcastsPage(c *ui.Context) {
 			a.playlistCardsSkeleton(c, s, cols*2, 150, true)
 			return
 		}
-		// The first list starts right under the heading.
 		first := true
+		if a.phone && len(t.subs) > 0 {
+			ui.Text(c, "我的订阅").FontSize(18).FontWeight(700).Margin(4, 0, 10, 0)
+			first = false
+			a.phoneShelf(c, ui.SnapProximity, func() {
+				for i := range t.subs {
+					pod := &t.subs[i]
+					id := pod.ID
+					card := ui.ButtonBase(c.Key(id)).Width(120).Column().Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(pod.Name)
+					phonePressScale(c, card, 0.97)
+					card.Children(func() {
+						ui.Box(c).AspectRatio(1).Radius(10).Children(func() {
+							a.coverFill(c, pod.PicURL, 400, 10)
+						})
+						ui.Text(c, pod.Name).FontSize(13).FontWeight(600).SingleLine()
+						if pod.LastProgram != "" {
+							ui.Text(c, pod.LastProgram).FontSize(11.5).TextColor(a.pal.muted).SingleLine().Margin(-3, 0, 0, 0)
+						}
+					})
+					if card.Clicked() {
+						a.open(route{page: pagePodcast, id: id})
+					}
+				}
+			})
+		}
 		list := func(title string, pods []netease.Podcast) {
 			if len(pods) == 0 {
 				return
@@ -476,7 +563,9 @@ func (a *app) podcastsPage(c *ui.Context) {
 				}
 			})
 		}
-		list("我的订阅", t.subs)
+		if !a.phone {
+			list("我的订阅", t.subs)
+		}
 		list("精选播客", t.picks)
 		list("热门播客", t.hot)
 		a.pageFoot(c, &t.hotPage, a.loadHotPodcasts)

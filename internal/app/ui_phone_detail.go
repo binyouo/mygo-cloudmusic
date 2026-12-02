@@ -14,6 +14,7 @@ import (
 // phoneDetail is what a phone detail page's header shows.
 type phoneDetail struct {
 	cover, title, creator, creatorAvatar, meta, desc string
+	kicker, playLabel                                string
 	playCount                                        float64
 	openCreator                                      func() // nil = plain text
 	play, shuffle                                    func()
@@ -38,8 +39,8 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 		// Over the absolute backdrop, which paints after flow children.
 		ui.Column(c).ZIndex(1).Padding(top+pageGap+12, pad, 26, pad).Gap(16).Children(func() {
 			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(120, 120).Radius(10).Shrink(0).Background(white.Alpha(0.12)).Children(func() {
-					artImage(c, bitmap(art), 10, in)
+				ui.Box(c).Size(112, 112).Radius(11).Shrink(0).Background(white.Alpha(0.12)).Children(func() {
+					artImage(c, bitmap(art), 11, in)
 					if d.playCount > 0 {
 						ui.Row(c).Absolute().Top(6).Right(6).Padding(1, 6).Radius(999).Gap(3).AlignItems(ui.Center).
 							Background(ui.RGBA(0, 0, 0, 0.35)).Children(func() {
@@ -48,15 +49,20 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 						})
 					}
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(7).Children(func() {
-					ui.Text(c, d.title).FontSize(18).FontWeight(700).MaxLines(2).LineHeight(1.3)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+					if d.kicker != "" {
+						ui.Text(c, d.kicker).FontSize(11.5).FontWeight(650).TextColor(white.Alpha(0.72)).SingleLine()
+					}
+					ui.Text(c, d.title).FontSize(19).FontWeight(800).MaxLines(2).LineHeight(1.26)
 					if d.creator != "" {
 						row := func() {
 							if d.creatorAvatar != "" {
 								a.avatar(c, d.creatorAvatar, 20, white.Alpha(0.2))
 							}
-							ui.Text(c, d.creator).FontSize(13).TextColor(white.Alpha(0.8)).SingleLine().Shrink(1).MinWidth(0)
-							ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
+							ui.Text(c, d.creator).FontSize(13).TextColor(white.Alpha(0.82)).SingleLine().Shrink(1).MinWidth(0)
+							if d.openCreator != nil {
+								ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
+							}
 						}
 						if d.openCreator != nil {
 							ui.ButtonBase(c.Key("creator")).AlignSelf(ui.Start).Gap(6).AlignItems(ui.Center).
@@ -68,25 +74,28 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 					if d.desc != "" {
 						ui.ButtonBase(c.Key("desc")).AlignSelf(ui.Start).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).
 							Label("简介").OnClick(func() { a.phoneDesc = d.desc }).Children(func() {
-							ui.Text(c, d.desc).FontSize(12).TextColor(white.Alpha(0.6)).SingleLine().Shrink(1).MinWidth(0)
+							ui.Text(c, d.desc).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine().Shrink(1).MinWidth(0)
 							ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
 						})
 					}
 					if d.meta != "" {
-						ui.Text(c, d.meta).FontSize(12).TextColor(white.Alpha(0.6)).SingleLine()
+						ui.Text(c, d.meta).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine()
 					}
 				})
 			})
 			if d.actions != nil {
-				ui.Box(c).Height(40).Children(func() {
-					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(20).Background(white.Alpha(0.16)).PassThrough()
-					ui.Row(c).Fill().Children(d.actions)
-				})
+				ui.Row(c).Height(40).Radius(20).
+					Material(liquidGlass{Kind: glassClear, OnDark: true}).
+					Children(d.actions)
 			}
 		})
 	})
+	playLabel := d.playLabel
+	if playLabel == "" {
+		playLabel = "播放全部"
+	}
 	// The list's card is full-bleed and rides over the header's bottom.
-	ui.Column(c).Margin(-16, -pad, 0, -pad).Radius(16, 16, 0, 0).Background(p.bg).Children(func() {
+	ui.Column(c).Margin(-16, -pad, 0, -pad).Radius(18, 18, 0, 0).Background(p.bg).Children(func() {
 		ui.Row(c).Height(52).PaddingX(pad).AlignItems(ui.Center).Children(func() {
 			row := ui.ButtonBase(c.Key("play-all")).Grow(1).MinWidth(0).Height(52).Gap(10).AlignItems(ui.Center).
 				Justify(ui.Start).Label("播放").OnClick(d.play)
@@ -94,10 +103,12 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 				ui.Box(c).Size(28, 28).Radius(14).Center().Background(p.accent).Children(func() {
 					ui.Icon(c, iconPlay).Size(13, 13).TextColor(p.onAccent)
 				})
-				ui.Text(c, "播放全部").FontSize(16).FontWeight(700).SingleLine()
-				ui.Textf(c, "(%d)", d.count).FontSize(13).TextColor(p.muted).SingleLine()
+				ui.Text(c, playLabel).FontSize(16).FontWeight(700).SingleLine()
+				ui.Textf(c, "(%d)", d.count).FontSize(13).FontFeatures("tnum").TextColor(p.muted).SingleLine()
 			})
-			iconButton(c.Key("shuffle"), iconShuffle, 18, p.muted, "随机播放").Size(36, 36).OnClick(d.shuffle)
+			if d.shuffle != nil {
+				iconButton(c.Key("shuffle"), iconShuffle, 18, p.muted, "随机播放").Size(36, 36).OnClick(d.shuffle)
+			}
 		})
 	})
 }
@@ -136,37 +147,34 @@ func (a *app) playlistPhoneHeader(c *ui.Context, pl *netease.Playlist) {
 			d.openCreator = func() { a.open(route{page: pageUser, id: pl.Creator.UserID}) }
 		}
 	}
-	d.actions = func() {
-		segments := 0
-		segment := func(icon *ui.SVG, label string, run func()) {
-			if segments > 0 {
-				phoneDetailDivider(c)
+	// Owned playlists consolidate Sort, Rename, Share and Delete into the
+	// top-right merged Liquid Glass ••• toolbar pill, leaving no duplicate
+	// management button in the header capsule.
+	if a.savable(pl) || pl.SpecialType == 5 {
+		d.actions = func() {
+			segments := 0
+			segment := func(icon *ui.SVG, label string, run func()) {
+				if segments > 0 {
+					phoneDetailDivider(c)
+				}
+				a.phoneDetailSegment(c, icon, label, run)
+				segments++
 			}
-			a.phoneDetailSegment(c, icon, label, run)
-			segments++
-		}
-		if a.savable(pl) {
-			icon, text := iconPlus, "收藏"
-			if a.isSaved(pl) {
-				icon, text = iconCheck, "已收藏"
+			if a.savable(pl) {
+				icon, text := iconPlus, "收藏"
+				if a.isSaved(pl) {
+					icon, text = iconCheck, "已收藏"
+				}
+				segment(icon, text, func() { a.toggleSaved(*pl) })
 			}
-			segment(icon, text, func() { a.toggleSaved(*pl) })
-		}
-		segment(iconShare, "分享", func() {
-			copyText(fmt.Sprintf("https://music.163.com/playlist?id=%d", pl.ID))
-			a.toast = "已复制链接"
-		})
-		if pl.SpecialType == 5 {
-			icon, text, run := a.heartModeAction()
-			segment(icon, text, run)
-		}
-		if mine := a.editable(pl.ID); mine != nil {
-			if segments > 0 {
-				phoneDetailDivider(c)
-			}
-			ui.Box(c).Grow(1).Basis(0).MinWidth(0).Center().Children(func() {
-				a.phonePlaylistActions(c, mine)
+			segment(iconShare, "分享", func() {
+				copyText(fmt.Sprintf("https://music.163.com/playlist?id=%d", pl.ID))
+				a.toast = "已复制链接"
 			})
+			if pl.SpecialType == 5 {
+				icon, text, run := a.heartModeAction()
+				segment(icon, text, run)
+			}
 		}
 	}
 	a.phoneDetailHeader(c, d)

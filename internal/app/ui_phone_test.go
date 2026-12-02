@@ -2298,7 +2298,7 @@ func TestPhoneMineTabsSwitchLists(t *testing.T) {
 	}
 }
 
-// The playlist action bar's 分享 puts the playlist's link on the clipboard.
+// Sharing an owned phone playlist from its unified ••• sheet puts its link on the clipboard.
 func TestPhonePlaylistShareCopiesLink(t *testing.T) {
 	a := editTestApp()
 	a.phone = true
@@ -2308,7 +2308,8 @@ func TestPhonePlaylistShareCopiesLink(t *testing.T) {
 	defer func() { copyText = old }()
 	tt := ui.NewTester(a.view, 390, 780)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tapPhone(t, tt, "分享")
+	tapPhone(t, tt, "歌单操作：通勤")
+	tapPhone(t, tt, "分享歌单")
 	select {
 	case text := <-copied:
 		if text != "https://music.163.com/playlist?id=10" {

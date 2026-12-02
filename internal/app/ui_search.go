@@ -177,24 +177,31 @@ func (a *app) searchEmpty(c *ui.Context, d *searchData) {
 }
 
 // searchHeader is what was searched for, how many it found, and the tabs
-// of what it may look for instead.
+// of what it may look for instead. On the phone, the search field at the
+// top already names the query, so the filter capsules sit directly under
+// it without repeating a 34pt title.
 func (a *app) searchHeader(c *ui.Context, d *searchData) {
 	r := a.route
 	sub := "搜索"
+	countLine := ""
 	at := 0
 	for i, k := range searchKinds {
 		if k.kind == r.kind {
 			at = i
 			if d.page.loaded {
 				sub = fmt.Sprintf("搜索 · 找到 %d %s", d.res.Total, k.unit)
+				countLine = fmt.Sprintf("找到 %d %s", d.res.Total, k.unit)
 			}
 		}
 	}
-	a.heading(c, "“"+r.query+"”", sub)
 	if a.phone {
 		a.phoneSearchKinds(c.Key("kind"), r)
+		if countLine != "" {
+			ui.Text(c, countLine).FontSize(12).FontFeatures("tnum").TextColor(a.pal.muted).Margin(-6, 0, 8, 0)
+		}
 		return
 	}
+	a.heading(c, "“"+r.query+"”", sub)
 	ui.Row(c).Wrap().Margin(0, 0, 18, 0).Children(func() {
 		labels := make([]string, len(searchKinds))
 		for i, k := range searchKinds {
@@ -208,32 +215,77 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 }
 
 // phoneSearchKinds is the bleeding row of capsules that picks what a
-// phone search's results are of, as Apple Music's filters are.
+// phone search's results are of, sharing a single elastic selection capsule
+// (leading edge first, ~15% height compression at peak stretch).
 func (a *app) phoneSearchKinds(c *ui.Context, r route) {
 	p := a.pal
 	pad := a.pagePadding()
-	// The box pins the row's height: a bare ScrollHorizontal in a List
-	// measures zero and swallows the capsules whole.
-	ui.Box(c).Height(34).Margin(0, -pad, 18, -pad).Children(func() {
-		ui.ScrollHorizontal(c).Scrollbars(false).Gap(8).Fill().Padding(0, pad).Children(func() {
-			for _, k := range searchKinds {
-				selected := r.kind == k.kind
-				bg, fg := p.hover, p.text
-				if selected {
-					bg, fg = p.accent, p.onAccent
+	const height = 34
+	ui.Box(c).Height(height).Margin(0, -pad, 18, -pad).Children(func() {
+		sc := ui.ScrollHorizontal(c).Scrollbars(false).Fill().Padding(0, pad)
+		sc.Children(func() {
+			strip := ui.Row(c.Key("kind-strip")).Gap(8).AlignItems(ui.Center)
+			selIdx := 0
+			for i, k := range searchKinds {
+				if k.kind == r.kind {
+					selIdx = i
+					break
 				}
-				ui.ButtonBase(c.Key(k.kind)).Shrink(0).Height(34).PaddingX(14).Center().Radius(17).Background(bg).TextColor(fg).
-					Role(ui.RoleRadio).Checked(selected).Label(k.label).OnClick(func() {
-					if !selected {
-						mygo.Haptics.Selection()
-						next := r
-						next.kind = k.kind
-						a.phoneNavDir = 0
-						a.show(next)
+			}
+			type kindGeom struct{ l, r float32 }
+			geoms := ui.Local(strip, "kind-geoms", func() []kindGeom { return nil })
+			var targetL, targetR float32
+			if selIdx >= 0 && selIdx < len(*geoms) && (*geoms)[selIdx].r > (*geoms)[selIdx].l {
+				targetL, targetR = (*geoms)[selIdx].l, (*geoms)[selIdx].r
+			} else {
+				const estW = float32(56)
+				targetL = float32(selIdx) * (estW + 8)
+				targetR = targetL + estW
+			}
+			pill := phoneElasticPillRect(strip, targetL, targetR, 0, height, false)
+			accent := p.accent
+			strip.Draw(func(pt *ui.Painter, box ui.Rect) {
+				for i, g := range *geoms {
+					if i == selIdx || g.r <= g.l {
+						continue
 					}
-				}).Children(func() {
-					ui.Text(c, k.label).FontSize(14).FontWeight(600).SingleLine()
-				})
+					chip := ui.Rect{X: box.X + g.l, Y: box.Y, W: g.r - g.l, H: height}
+					pt.Fill(chip, p.hover, height*0.5)
+				}
+				if pill.W > 0 && pill.H > 0 {
+					active := ui.Rect{X: box.X + pill.X, Y: box.Y + pill.Y, W: pill.W, H: pill.H}
+					pt.Fill(active, accent, active.H*0.5)
+				}
+			})
+			stripR := strip.LayoutBounds()
+			nextGeoms := make([]kindGeom, len(searchKinds))
+			strip.Children(func() {
+				for i, k := range searchKinds {
+					selected := r.kind == k.kind
+					fg := p.text
+					if selected {
+						fg = p.onAccent
+					}
+					b := ui.ButtonBase(c.Key(k.kind)).Shrink(0).Height(height).PaddingX(14).Center().Radius(height / 2).TextColor(fg).
+						Role(ui.RoleRadio).Checked(selected).Label(k.label).OnClick(func() {
+						if !selected {
+							mygo.Haptics.Selection()
+							next := r
+							next.kind = k.kind
+							a.phoneNavDir = 0
+							a.show(next)
+						}
+					})
+					if br := b.LayoutBounds(); br.W > 0 && stripR.W > 0 {
+						nextGeoms[i] = kindGeom{l: br.X - stripR.X, r: br.X - stripR.X + br.W}
+					}
+					b.Children(func() {
+						ui.Text(c, k.label).FontSize(14).FontWeight(600).SingleLine()
+					})
+				}
+			})
+			if len(nextGeoms) > 0 && nextGeoms[0].r > nextGeoms[0].l {
+				*geoms = nextGeoms
 			}
 		})
 	})

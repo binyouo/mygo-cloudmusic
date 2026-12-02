@@ -82,6 +82,8 @@ type app struct {
 	phonePlatter          ui.Rect // the mini player's frame, which the sheet morphs from and to
 	phoneMiniArt          ui.Rect // the mini ring cover's frame, one end of the artwork's flight
 	phoneCoverRect        ui.Rect // the big cover's frame, the other end, kept each build
+	phoneTabPillRect      ui.Rect // the dock tab bar's active selection capsule in bar-local DIPs
+	phoneSegPillRect      ui.Rect // the active segmented selection capsule in track-local DIPs
 	phoneMorph            phoneMorph
 	phoneGhostLive        bool // the cover ghost should show this build
 	phoneCoverThumbnail   bool
@@ -102,7 +104,7 @@ type app struct {
 	phoneNavMotion        int            // the direction of the page phoneNavFor entered with
 	phoneNavFor           phonePageKey   // the page that direction belongs to, not later replacements
 	phoneEdge             ui.Point
-	phoneDrawer           ui.Point // how far a tab root stands aside for the drawer
+	phoneBackArmed        bool // the current back-swipe crossed the commit mark
 	phoneScrolls          map[phoneScrollKey]*phonePageScroll
 	phonePreviewScroll    *phonePageScroll // the previous page while it builds under an edge swipe
 	phoneIslandOpen       bool
@@ -223,6 +225,7 @@ type app struct {
 	msgCleaning        bool
 	msgCleanupTimes    map[int64]int64
 	inboxScroll        ui.ScrollState
+	msgRefresh         ui.RefreshState
 	notices            map[messageSection]*noticeState
 	relations          map[relationKey]*relationData
 	eventLikePending   map[int64]bool

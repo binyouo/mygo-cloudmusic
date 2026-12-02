@@ -156,7 +156,7 @@ func (a *app) show(r route) {
 		a.leaveSorting()
 	}
 	if a.phone && a.route != r {
-		a.phoneEdge, a.phoneDrawer = ui.Point{}, ui.Point{}
+		a.phoneEdge, a.phoneBackArmed = ui.Point{}, false
 		a.phoneTrackTarget = nil
 		a.phoneProgram = nil
 		a.phonePlaylistTarget = 0
@@ -215,6 +215,10 @@ func (a *app) load(r route) {
 		a.loadAlbum(r.id)
 	case pageUser:
 		a.loadUser(r.id)
+	case pageLibrary:
+		if a.profile != nil {
+			a.loadUser(a.profile.UserID)
+		}
 	case pagePodcast:
 		a.loadPodcast(r.id)
 	case pagePodcasts:
@@ -369,13 +373,31 @@ const playerBarHeight = 84
 // pageGap is the room between the bar over a page and its content.
 const pageGap = 12
 
+// phoneInlineRoot reports whether the phone's current page is a tab root
+// whose title and primary action share the first row in flow, leaving no
+// empty navigation band under the status bar at rest.
+func (a *app) phoneInlineRoot() bool {
+	if len(a.history) > 0 {
+		return false
+	}
+	switch a.route.page {
+	case pageHome, pagePodcasts, pageFeed, pageLibrary:
+		return true
+	}
+	return false
+}
+
 // insets returns the room the bars over a page take at its top and its
 // bottom: pages pad their content by it, and scroll under the bars.
 func (a *app) insets(c *ui.Context) (top, bottom float32) {
 	if a.phone {
 		safeTop, _, safeBottom, _ := phoneSafeArea(c)
 		if !a.phoneHeaderInFlow() {
-			top = safeTop + 44
+			if a.phoneInlineRoot() {
+				top = safeTop
+			} else {
+				top = safeTop + 44
+			}
 		}
 		if safeBottom > 120 {
 			return top, safeBottom
@@ -433,7 +455,13 @@ func (a *app) startMark(c *ui.Context) {
 	b := ui.Box(c.Key("start-mark")).Height(0).Bounds()
 	if b.W > 0 {
 		top, _ := a.insets(c)
-		a.underTop = b.Y < top+pageGap-0.5
+		threshold := top + pageGap - 0.5
+		if a.phone && a.phoneInlineRoot() {
+			// Collapse into the frosted top bar once the inline title row
+			// has scrolled up toward the status bar.
+			threshold = top - 24
+		}
+		a.underTop = b.Y < threshold
 	}
 }
 

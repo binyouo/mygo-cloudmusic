@@ -326,30 +326,32 @@ func (a *app) userPhonePage(c *ui.Context, d *userData) {
 				})
 			}
 			ui.Column(c).PaddingX(pad).Margin(4, 0, 0, 0).Children(func() {
-				switch labels[a.phoneUserTab] {
-				case "创建的歌单":
-					switch {
-					case d.loading > 0:
-						s := a.pageShimmer(c)
-						for range 3 {
-							ui.Row(c).Height(68).Gap(10).AlignItems(ui.Center).Children(func() {
-								s.bone(c, 6).Size(52, 52)
-								ui.Column(c).Grow(1).Gap(6).Children(func() {
-									s.text(c, 16, 1.2).WidthPercent(55)
-									s.text(c, 13, 1.3).WidthPercent(30)
+				phoneDirectionalDeck(c, "user-tab-deck", a.phoneUserTab, func() {
+					switch labels[a.phoneUserTab] {
+					case "创建的歌单":
+						switch {
+						case d.loading > 0:
+							s := a.pageShimmer(c)
+							for range 3 {
+								ui.Row(c).Height(68).Gap(10).AlignItems(ui.Center).Children(func() {
+									s.bone(c, 6).Size(52, 52)
+									ui.Column(c).Grow(1).Gap(6).Children(func() {
+										s.text(c, 16, 1.2).WidthPercent(55)
+										s.text(c, 13, 1.3).WidthPercent(30)
+									})
 								})
-							})
+							}
+						case len(d.playlists) == 0:
+							a.empty(c, "暂无公开歌单")
+						default:
+							a.phonePlaylistRows(c, d.playlists, own)
 						}
-					case len(d.playlists) == 0:
-						a.empty(c, "暂无公开歌单")
-					default:
-						a.phonePlaylistRows(c, d.playlists, own)
+					case "订阅的播客":
+						a.userPhonePodcasts(c, d.podcasts)
+					case "关注的歌手":
+						a.userPhoneArtists(c, d.artists)
 					}
-				case "订阅的播客":
-					a.userPhonePodcasts(c, d.podcasts)
-				case "关注的歌手":
-					a.userPhoneArtists(c, d.artists)
-				}
+				})
 			})
 		})
 	})

@@ -498,3 +498,36 @@ func BenchmarkPhoneOpenLyrics(b *testing.B) {
 		tt.Frame()
 	}
 }
+
+// A library of 300 playlists builds only the 我的 rows near the view, and
+// scrolling to its end still reaches and opens the last one. Building
+// every row made each scroll frame of a large library take several times
+// a frame's budget.
+func TestPhoneLibraryBuildsRowsInView(t *testing.T) {
+	a := newTestApp()
+	a.phone, a.phoneTab = true, pageLibrary
+	a.route = route{page: pageLibrary}
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	for i := range 300 {
+		a.mine = append(a.mine, netease.Playlist{ID: int64(100 + i), Name: fmt.Sprintf("歌单 %d", i), TrackCount: i})
+	}
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+	if _, ok := tt.Find("歌单 0"); !ok {
+		t.Fatal("the first playlist does not show")
+	}
+	if _, ok := tt.Find("歌单 150"); ok {
+		t.Fatal("a playlist far below the view was built")
+	}
+	a.ls().ScrollTo(301, ui.End)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if _, ok := tt.Find("歌单 0"); ok {
+		t.Fatal("the first playlist is still built at the list's end")
+	}
+	tapPhone(t, tt, "歌单 299")
+	if a.route != (route{page: pagePlaylist, id: 399}) {
+		t.Fatalf("the last row opened %v", a.route)
+	}
+}

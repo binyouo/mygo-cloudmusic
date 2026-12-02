@@ -40,7 +40,7 @@ func (a *app) messageTabs(c *ui.Context) {
 	selected := int(a.route.section)
 	changed := false
 	if a.phone {
-		changed = a.phoneTabs(c, &selected, labels...)
+		changed = a.phoneSegmented(c.Key("message-tabs"), &selected, labels)
 	} else {
 		changed = segmented(c.Key("message-tabs"), &selected, labels...)
 	}
@@ -50,9 +50,16 @@ func (a *app) messageTabs(c *ui.Context) {
 }
 
 // messageHeading is the page's title and category tabs, shared by its
-// loading, empty and loaded lists. The inbox's read-all action sits at the
-// tabs' end, small enough not to become another category.
+// loading, empty and loaded lists. On the phone, the compact top bar
+// carries the inline title and 全部已读, leaving the full row width to
+// the native segmented control.
 func (a *app) messageHeading(c *ui.Context) {
+	if a.phone {
+		ui.Row(c).Margin(0, 0, 14, 0).Children(func() {
+			a.messageTabs(c)
+		})
+		return
+	}
 	p := a.pal
 	a.heading(c, "消息", "")
 	ui.Box(c).Margin(-6, 0, 14, 0).Children(func() {
@@ -67,19 +74,15 @@ func (a *app) messageHeading(c *ui.Context) {
 			if a.msgCleaning {
 				label = "正在清理…"
 			}
-			h, size := float32(24), float32(12.5)
-			if a.phone {
-				h, size = 36, 13
-			}
-			b := ui.ButtonBase(c.Key("read-all")).Height(h).PaddingX(10).Radius(6).Center().FocusRing(false).
+			b := ui.ButtonBase(c.Key("read-all")).Height(24).PaddingX(10).Radius(6).Center().FocusRing(false).
 				Label(label).Disabled(a.msgCleaning)
 			if a.msgCleaning {
 				b.Opacity(0.45)
-			} else if b.Hovered() || a.phone && b.Pressed() {
+			} else if b.Hovered() {
 				b.Background(p.hover)
 			}
 			b.Children(func() {
-				ui.Text(c, label).FontSize(size).FontWeight(500).TextColor(p.accent).SingleLine()
+				ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(p.accent).SingleLine()
 			})
 			if b.Clicked() {
 				a.readAllMessages()
@@ -158,7 +161,7 @@ func (a *app) inboxPage(c *ui.Context) {
 		})
 	default:
 		convs := visibleConversations(a.msgConvs)
-		ui.List(c.Key("inbox"), a.ls(), len(convs)+2, func(i int) {
+		list := ui.List(c.Key("inbox"), a.ls(), len(convs)+2, func(i int) {
 			switch i {
 			case 0:
 				ui.Column(c).Children(func() {
@@ -174,6 +177,12 @@ func (a *app) inboxPage(c *ui.Context) {
 				a.conversationRow(c, &convs[i-1])
 			}
 		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+		if a.phone {
+			a.msgRefresh.Refreshing = a.msgPage.loading
+			if list.PullToRefresh(&a.msgRefresh) {
+				a.reloadMessages()
+			}
+		}
 	}
 }
 
