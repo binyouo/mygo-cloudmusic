@@ -193,9 +193,19 @@ type app struct {
 	phoneScreenSafe       [4]float32 // cached resting hardware safeArea [top, right, bottom, left]
 	phoneScreenW          float32
 	phoneScreenH          float32
-	chromeLikeRect        ui.Rect
-	chromeMoreRect        ui.Rect
-	chromeActionsRect     ui.Rect
+	chromeLikeRect           ui.Rect
+	chromeMoreRect           ui.Rect
+	chromeActionsRect        ui.Rect
+	chromeLikedRect          ui.Rect
+	chromeLikedOffsetY       float32
+	chromeLikedID            int64
+	chromeLibraryTabsRect    ui.Rect
+	chromeLibraryTabsOffsetY float32
+	chromeLibraryScrollY     float32
+	chromeLibraryWinW        float32
+	chromeLibraryScrollDelta float32
+	chromeLibrarySawLiked    bool
+	chromeLibrarySawTabs     bool
 
 	route   route
 	history []route

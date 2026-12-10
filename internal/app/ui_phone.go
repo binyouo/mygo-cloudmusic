@@ -1008,8 +1008,32 @@ func hotBadge(icon int) string {
 func (a *app) phoneLikedCard(c *ui.Context, pl *netease.Playlist) {
 	p := a.pal
 	target := route{page: pagePlaylist, id: pl.ID}
-	card := ui.ButtonBase(c.Key("liked")).Height(72).Radius(14).PaddingX(14).Gap(12).AlignItems(ui.Center).Margin(0, 0, 4, 0).
-		Background(p.hover).Label("我喜欢的音乐")
+	a.chromeLikedID = pl.ID
+	card := ui.ButtonBase(c.Key("liked")).Height(72).Radius(16).PaddingX(14).Gap(12).AlignItems(ui.Center).Margin(0, 0, 4, 0).
+		Label("我喜欢的音乐")
+	if r := card.LayoutBounds(); r.W > 0 && r.H > 0 {
+		r.Y += a.chromeLibraryScrollDelta
+		a.chromeLikedRect = r
+		a.chromeLikedOffsetY = r.Y + a.chromeLibraryScrollY
+		a.chromeLibrarySawLiked = true
+	} else if a.chromeActive {
+		c.Invalidate()
+	}
+	if a.chromeActive {
+		// Native iOS 26 PhoneGlassLibraryOverlayView hosts the real UIGlassEffect
+		// Liked Songs card + Heart-Mode pill here; keep art/title layout anchors
+		// for shared-element transitions while hiding Go pixels and hit-testing.
+		card.Opacity(0).IgnoreInput(true).Children(func() {
+			art := ui.Box(c.Key("liked-art")).Size(48, 48).Radius(12)
+			a.phoneNavArt(art, target)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				title := ui.Text(c.Key("liked-title"), "我喜欢的音乐").FontSize(16).FontWeight(600).SingleLine()
+				a.phoneNavTitle(title, target)
+			})
+		})
+		return
+	}
+	card.Background(p.hover)
 	if card.Pressed() {
 		card.Background(p.press)
 	}
@@ -1032,7 +1056,7 @@ func (a *app) phoneLikedCard(c *ui.Context, pl *netease.Playlist) {
 		})
 		icon, text, run := a.heartModeAction()
 		pill := ui.ButtonBase(c.Key("heart")).Height(38).PaddingX(12).Gap(5).Radius(19).AlignItems(ui.Center).
-			Background(p.bg).Label(text)
+			Material(liquidGlass{Kind: glassRegular, Interactive: true, Tint: p.accent.Alpha(0.10)}).Label(text)
 		phonePressScale(c, pill, 0.95)
 		pill.Children(func() {
 			ui.Icon(c, icon).Size(13, 13).TextColor(p.accent)

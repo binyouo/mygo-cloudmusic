@@ -21,7 +21,22 @@ const phoneLibraryRadius = 16
 func (a *app) phoneLibrary(c *ui.Context) {
 	top, bottom := a.insets(c)
 	pad := a.pagePadding()
+	winW, _ := c.Size()
 	scroll := a.ps()
+	curScrollY := float32(scroll.Y)
+	if winW > 0 && a.chromeLibraryWinW > 0 && abs32(winW-a.chromeLibraryWinW) > 1 {
+		a.chromeLikedOffsetY = 0
+		a.chromeLibraryTabsOffsetY = 0
+		a.chromeLikedRect = ui.Rect{}
+		a.chromeLibraryTabsRect = ui.Rect{}
+		a.chromeLibraryScrollDelta = 0
+	} else {
+		a.chromeLibraryScrollDelta = a.chromeLibraryScrollY - curScrollY
+	}
+	a.chromeLibraryScrollY = curScrollY
+	a.chromeLibraryWinW = winW
+	a.chromeLibrarySawLiked = false
+	a.chromeLibrarySawTabs = false
 	a.underTop = scroll.Y > 36
 	a.underBottom = true
 
@@ -119,6 +134,23 @@ func (a *app) phoneLibrary(c *ui.Context) {
 			a.phoneLibraryRow(c, rows[k], k == 0, k == len(rows)-1, a.phoneMineTab == 1)
 		}
 	}).Grow(1).TrackScroll(scroll).Padding(topPad, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+
+	// When the head or tabs row scrolls out of the virtual List's buffer, derive
+	// exact current-frame window rects from their recorded content-space offsets
+	// so the Liked card slides off cleanly and the native Glass tabs row stays pinned.
+	if liked == nil {
+		a.chromeLikedRect = ui.Rect{}
+		a.chromeLikedOffsetY = 0
+		a.chromeLikedID = 0
+	} else if !a.chromeLibrarySawLiked && a.chromeLikedOffsetY > 0 && a.chromeLikedRect.W > 0 {
+		a.chromeLikedRect.Y = a.chromeLikedOffsetY - curScrollY
+	}
+	if !signedIn {
+		a.chromeLibraryTabsRect = ui.Rect{}
+		a.chromeLibraryTabsOffsetY = 0
+	} else if !a.chromeLibrarySawTabs && a.chromeLibraryTabsOffsetY > 0 && a.chromeLibraryTabsRect.W > 0 {
+		a.chromeLibraryTabsRect.Y = a.chromeLibraryTabsOffsetY - curScrollY
+	}
 }
 
 // phoneLibraryHeader pairs the listener's profile card on the left with
@@ -234,9 +266,10 @@ func (a *app) phoneLibraryAssets(c *ui.Context) {
 	})
 }
 
-// phoneLibraryTabs swaps the created and saved playlists with a zero-lag
-// in-flow Liquid Glass segmented capsule, paired with a List/Grid layout
-// toggle and a + (新建歌单) glass orb.
+// phoneLibraryTabs swaps the created and saved playlists with a Liquid Glass
+// segmented capsule, paired with a List/Grid layout toggle and a + (新建歌单)
+// glass orb. On iOS 26 (chromeActive), PhoneGlassLibraryOverlayView renders
+// this row with real native UIGlassContainerEffect + UIGlassEffect.
 func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
 	createdText, savedText := "创建歌单", "收藏歌单"
 	if created > 0 {
@@ -244,6 +277,20 @@ func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
 	}
 	if saved > 0 {
 		savedText = fmt.Sprintf("收藏歌单 (%d)", saved)
+	}
+	if a.chromeActive {
+		ui.Row(c.Key("mine-tabs")).Padding(6, 0, 10, 0).AlignItems(ui.Center).Children(func() {
+			slot := ui.Box(c.Key("mine-tabs-slot")).Grow(1).Height(40).Opacity(0).IgnoreInput(true).AccessHidden(true)
+			if r := slot.LayoutBounds(); r.W > 0 && r.H > 0 {
+				r.Y += a.chromeLibraryScrollDelta
+				a.chromeLibraryTabsRect = r
+				a.chromeLibraryTabsOffsetY = r.Y + a.chromeLibraryScrollY
+				a.chromeLibrarySawTabs = true
+			} else {
+				c.Invalidate()
+			}
+		})
+		return
 	}
 	ui.Row(c.Key("mine-tabs")).Padding(6, 0, 10, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 		a.phoneSegmented(c.Key("mine-seg"), &a.phoneMineTab, []string{"创建歌单", "收藏歌单"}, createdText, savedText)

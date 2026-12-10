@@ -271,19 +271,27 @@ func TestPhoneCollapsingTitleCenteredOnScroll(t *testing.T) {
 func TestPhoneLibrarySwitchNoSegmentedPillJump(t *testing.T) {
 	a := newTestApp()
 	a.phone = true
-	a.chromeActive = true
+	a.chromeActive = false
 	a.profile = &netease.Profile{UserID: 1, Nickname: "乐迷"}
 	a.mine = []netease.Playlist{{ID: 10, Name: "自建歌单"}}
 	a.saved = []netease.Playlist{{ID: 11, Name: "收藏歌单"}}
 
-	tt := ui.NewTester(a.view, 390, 844)
+	showLib := false
+	view := func(c *ui.Context) {
+		a.pal = paletteFor(c.Theme())
+		if showLib {
+			a.phoneLibrary(c)
+		}
+	}
+	tt := ui.NewTester(view, 390, 844)
 	tt.SetPreferences(ui.Preferences{ReduceTransparency: true})
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	a.switchPhoneTab(pageLibrary)
+	showLib = true
+	a.route, a.phoneTab = route{page: pageLibrary}, pageLibrary
 	tt.Frame()
 	h1 := a.phoneSegPillRect.H
 	x1 := a.phoneSegPillRect.X
@@ -329,5 +337,58 @@ func TestPhoneChromeMessagesNativeSegmentAndPeerProfile(t *testing.T) {
 	a.handleChromeEvent(phonechrome.Event{Type: "peerProfile"})
 	if a.route.page != pageUser || a.route.id != 909 {
 		t.Fatalf("expected peerProfile to open user 909, got %+v", a.route)
+	}
+}
+
+// Native iOS 26 library glass slots capture the Liked Songs card and playlist
+// toolbar rects cleanly, settle idle, and handle all native library events.
+func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
+	a := newTestApp()
+	a.phone = true
+	a.chromeActive = true
+	a.profile = &netease.Profile{UserID: 1, Nickname: "乐迷"}
+	a.mine = []netease.Playlist{
+		{ID: 77, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 42},
+		{ID: 10, Name: "自建歌单"},
+	}
+	a.saved = []netease.Playlist{{ID: 11, Name: "收藏歌单"}}
+	a.route, a.phoneTab = route{page: pageLibrary}, pageLibrary
+
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
+	tt.SetInsets(59, 0, 34, 0)
+	tt.Frame()
+	tt.Frame()
+	if a.chromeLikedRect.W <= 200 || abs32(a.chromeLikedRect.H-72) > 1 {
+		t.Fatalf("expected liked card slot 72pt tall, got %+v", a.chromeLikedRect)
+	}
+	if a.chromeLibraryTabsRect.W <= 200 || abs32(a.chromeLibraryTabsRect.H-40) > 1 {
+		t.Fatalf("expected library tabs slot 40pt tall, got %+v", a.chromeLibraryTabsRect)
+	}
+	if a.chromeLibraryTabsRect.Y <= a.chromeLikedRect.Y+a.chromeLikedRect.H {
+		t.Fatalf("tabs slot (%+v) must sit below liked card (%+v)", a.chromeLibraryTabsRect, a.chromeLikedRect)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("native library chrome slots should stay idle once laid out")
+	}
+
+	a.handleChromeEvent(phonechrome.Event{Type: "libraryTabSelected", Tab: 1})
+	if a.phoneMineTab != 1 {
+		t.Fatalf("expected phoneMineTab=1, got %d", a.phoneMineTab)
+	}
+	a.handleChromeEvent(phonechrome.Event{Type: "libraryToggleGrid"})
+	if !a.phoneMineGrid {
+		t.Fatal("expected libraryToggleGrid to enable grid mode")
+	}
+	a.handleChromeEvent(phonechrome.Event{Type: "libraryNewPlaylist"})
+	if !a.naming.open {
+		t.Fatal("expected libraryNewPlaylist to open new playlist dialog")
+	}
+	a.naming.open = false
+	a.handleChromeEvent(phonechrome.Event{Type: "libraryOpenLiked"})
+	if a.route.page != pagePlaylist || a.route.id != 77 {
+		t.Fatalf("expected libraryOpenLiked to open playlist 77, got %+v", a.route)
 	}
 }

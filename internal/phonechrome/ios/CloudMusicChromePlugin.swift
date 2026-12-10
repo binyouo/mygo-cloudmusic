@@ -13,6 +13,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
     private var mounted = false
 
     private let chromeOverlay = PassthroughView()
+    private let libraryOverlay = PhoneGlassLibraryOverlayView()
     private let topBarView = PhoneGlassTopBarView()
     private let dockView = PhoneGlassDockView()
     private let transitionHost = NowPlayingTransitionHost()
@@ -23,6 +24,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
     private var lastDock: PhoneGlassDockView.DockModel?
     private var lastTopBar: PhoneGlassTopBarView.State?
     private var lastPlayer: NowPlayingTransitionHost.PlayerModel?
+    private var lastLibrary: PhoneGlassLibraryOverlayView.State?
 
     private var accessibilityObservers: [NSObjectProtocol] = []
 
@@ -129,6 +131,22 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         }
         topBarView.onSortDone = {
             Self.emit(["type": "sortDone"])
+        }
+
+        libraryOverlay.onOpenLiked = {
+            Self.emit(["type": "libraryOpenLiked"])
+        }
+        libraryOverlay.onHeartMode = {
+            Self.emit(["type": "libraryHeartMode"])
+        }
+        libraryOverlay.onSelectTab = { idx in
+            Self.emit(["type": "libraryTabSelected", "tab": idx])
+        }
+        libraryOverlay.onToggleGrid = {
+            Self.emit(["type": "libraryToggleGrid"])
+        }
+        libraryOverlay.onNewPlaylist = {
+            Self.emit(["type": "libraryNewPlaylist"])
         }
 
         transitionHost.onTransitionPhase = { phase, progress in
@@ -263,6 +281,12 @@ final class CloudMusicChromePlugin: MyGoPlugin {
             chromeOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             chromeHost.addSubview(chromeOverlay)
 
+            if libraryOverlay.superview !== chromeOverlay {
+                libraryOverlay.frame = chromeOverlay.bounds
+                libraryOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                chromeOverlay.addSubview(libraryOverlay)
+            }
+            libraryOverlay.scrollTarget = mainSurface
             if topBarView.superview !== chromeOverlay {
                 topBarView.frame = chromeOverlay.bounds
                 topBarView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -273,6 +297,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
                 dockView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 chromeOverlay.addSubview(dockView)
             }
+            chromeOverlay.sendSubviewToBack(libraryOverlay)
             chromeHost.bringSubviewToFront(chromeOverlay)
         }
 
@@ -311,6 +336,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
     private func refreshForAccessibility() {
         dockView.refreshForAccessibility()
         topBarView.refreshForAccessibility()
+        libraryOverlay.refreshForAccessibility()
         transitionHost.refreshForAccessibility()
         menuPresenter.refreshForAccessibility()
         toastView.refreshForAccessibility()
@@ -396,6 +422,28 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         pl.scrubberTopY = CGFloat((plDict["scrubberTopY"] as? NSNumber)?.doubleValue ?? 0)
         pl.moreMenu = NativeMenuSpec.parse(plDict["moreMenu"])
 
+        let libDict = args["library"] as? [String: Any] ?? [:]
+        var lib = PhoneGlassLibraryOverlayView.State()
+        lib.visible = libDict["visible"] as? Bool ?? false
+        lib.likedVisible = libDict["likedVisible"] as? Bool ?? false
+        lib.likedId = (libDict["likedId"] as? NSNumber)?.int64Value ?? 0
+        lib.likedCount = (libDict["likedCount"] as? NSNumber)?.intValue ?? 0
+        lib.heartActive = libDict["heartActive"] as? Bool ?? false
+        lib.heartStarting = libDict["heartStarting"] as? Bool ?? false
+        lib.heartLabel = libDict["heartLabel"] as? String ?? "心动模式"
+        lib.likedRect = parseRect(libDict["likedRect"])
+        lib.tabsVisible = libDict["tabsVisible"] as? Bool ?? false
+        lib.tabsSelected = (libDict["tabsSelected"] as? NSNumber)?.intValue ?? 0
+        lib.createdCount = (libDict["createdCount"] as? NSNumber)?.intValue ?? 0
+        lib.savedCount = (libDict["savedCount"] as? NSNumber)?.intValue ?? 0
+        lib.gridMode = libDict["gridMode"] as? Bool ?? false
+        lib.tabsRect = parseRect(libDict["tabsRect"])
+        lib.dark = libDict["dark"] as? Bool ?? false
+        lib.accentHex = libDict["accentHex"] as? String ?? "#e03131"
+        lib.reduceMotion = libDict["reduceMotion"] as? Bool ?? false
+        lib.reduceTransparency = libDict["reduceTransparency"] as? Bool ?? false
+        lib.highContrast = libDict["highContrast"] as? Bool ?? false
+
         // Dispatch per-section diffs so unrelated state updates never poke untouched glass views.
         let trackChanged = lastTrack != track
         if trackChanged || lastDock != dock {
@@ -404,6 +452,9 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         if lastTopBar != top {
             topBarView.apply(top)
         }
+        if lastLibrary != lib {
+            libraryOverlay.apply(lib)
+        }
         if trackChanged || lastPlayer != pl {
             transitionHost.apply(player: pl, track: track)
         }
@@ -411,6 +462,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         lastDock = dock
         lastTopBar = top
         lastPlayer = pl
+        lastLibrary = lib
     }
 
     private func parseRect(_ raw: Any?) -> CGRect {

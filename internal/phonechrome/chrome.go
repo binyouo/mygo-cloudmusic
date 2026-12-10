@@ -134,12 +134,38 @@ type Event struct {
 	ActionID string  `json:"actionId,omitempty"`
 }
 
+// LibraryState drives the native iOS 26 UIGlassEffect surfaces on the 我的
+// page: the Liked Songs card + Heart-Mode pill and the pinned/in-flow
+// Created/Saved segmented bar + List/Grid + New Playlist orbs.
+type LibraryState struct {
+	Visible            bool   `json:"visible"`
+	LikedVisible       bool   `json:"likedVisible"`
+	LikedID            int64  `json:"likedId"`
+	LikedCount         int    `json:"likedCount"`
+	HeartActive        bool   `json:"heartActive"`
+	HeartStarting      bool   `json:"heartStarting"`
+	HeartLabel         string `json:"heartLabel"`
+	LikedRect          Rect   `json:"likedRect"`
+	TabsVisible        bool   `json:"tabsVisible"`
+	TabsSelected       int    `json:"tabsSelected"`
+	CreatedCount       int    `json:"createdCount"`
+	SavedCount         int    `json:"savedCount"`
+	GridMode           bool   `json:"gridMode"`
+	TabsRect           Rect   `json:"tabsRect"`
+	Dark               bool   `json:"dark"`
+	AccentHex          string `json:"accentHex"`
+	ReduceMotion       bool   `json:"reduceMotion"`
+	ReduceTransparency bool   `json:"reduceTransparency"`
+	HighContrast       bool   `json:"highContrast"`
+}
+
 // Snapshot is the complete state frame pushed to the native plugin.
 type Snapshot struct {
-	Track  TrackState  `json:"track"`
-	Dock   DockState   `json:"dock"`
-	TopBar TopBarState `json:"topBar"`
-	Player PlayerState `json:"player"`
+	Track   TrackState   `json:"track"`
+	Dock    DockState    `json:"dock"`
+	TopBar  TopBarState  `json:"topBar"`
+	Player  PlayerState  `json:"player"`
+	Library LibraryState `json:"library"`
 }
 
 // Controller manages the lifecycle of the native iOS chrome bridge.
@@ -261,7 +287,7 @@ func cloneMenuItems(items []MenuItem) []MenuItem {
 }
 
 func snapshotsEqual(a, b Snapshot) bool {
-	if a.Track != b.Track || a.Dock != b.Dock {
+	if a.Track != b.Track || a.Dock != b.Dock || a.Library != b.Library {
 		return false
 	}
 	if !topBarsEqual(a.TopBar, b.TopBar) || !playersEqual(a.Player, b.Player) {
