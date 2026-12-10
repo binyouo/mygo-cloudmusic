@@ -339,9 +339,6 @@ func (a *app) phonePage(c *ui.Context, key phonePageKey, scrollKey phoneScrollKe
 		if inFlow {
 			a.phoneHeader(c, key.depth > 0)
 		}
-		if key.page == pagePlaylist {
-			a.phonePlaylistPending(c.Key("playlist-pending"))
-		}
 		body := ui.Column(c.Key("phone-content")).Grow(1).MinHeight(0).Clip()
 		if key.page == pageSearch && !preview {
 			// An empty-space tap gives the keyboard a place to leave the search field.

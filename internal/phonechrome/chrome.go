@@ -170,18 +170,10 @@ type SurfacesState struct {
 	Items              []SurfaceItem `json:"items,omitempty"`
 }
 
-// LibraryState drives the native iOS 26 UIGlassEffect surfaces on the 我的
-// page: the Liked Songs card + Heart-Mode pill and the pinned/in-flow
-// Created/Saved segmented bar + List/Grid + New Playlist orbs.
+// LibraryState drives the native iOS 26 UIGlassContainerEffect toolbar on the
+// 我的 page (Created/Saved segmented capsule + List/Grid + New Playlist orbs).
 type LibraryState struct {
 	Visible            bool   `json:"visible"`
-	LikedVisible       bool   `json:"likedVisible"`
-	LikedID            int64  `json:"likedId"`
-	LikedCount         int    `json:"likedCount"`
-	HeartActive        bool   `json:"heartActive"`
-	HeartStarting      bool   `json:"heartStarting"`
-	HeartLabel         string `json:"heartLabel"`
-	LikedRect          Rect   `json:"likedRect"`
 	TabsVisible        bool   `json:"tabsVisible"`
 	TabsSelected       int    `json:"tabsSelected"`
 	CreatedCount       int    `json:"createdCount"`

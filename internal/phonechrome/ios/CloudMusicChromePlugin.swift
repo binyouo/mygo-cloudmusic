@@ -136,12 +136,6 @@ final class CloudMusicChromePlugin: MyGoPlugin {
             Self.emit(["type": "sortDone"])
         }
 
-        libraryOverlay.onOpenLiked = {
-            Self.emit(["type": "libraryOpenLiked"])
-        }
-        libraryOverlay.onHeartMode = {
-            Self.emit(["type": "libraryHeartMode"])
-        }
         libraryOverlay.onSelectTab = { idx in
             Self.emit(["type": "libraryTabSelected", "tab": idx])
         }
@@ -356,7 +350,6 @@ final class CloudMusicChromePlugin: MyGoPlugin {
                 libraryOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 chromeOverlay.addSubview(libraryOverlay)
             }
-            libraryOverlay.scrollTarget = mainSurface
             if topBarView.superview !== chromeOverlay {
                 topBarView.frame = chromeOverlay.bounds
                 topBarView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -497,13 +490,6 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         let libDict = args["library"] as? [String: Any] ?? [:]
         var lib = PhoneGlassLibraryOverlayView.State()
         lib.visible = libDict["visible"] as? Bool ?? false
-        lib.likedVisible = libDict["likedVisible"] as? Bool ?? false
-        lib.likedId = (libDict["likedId"] as? NSNumber)?.int64Value ?? 0
-        lib.likedCount = (libDict["likedCount"] as? NSNumber)?.intValue ?? 0
-        lib.heartActive = libDict["heartActive"] as? Bool ?? false
-        lib.heartStarting = libDict["heartStarting"] as? Bool ?? false
-        lib.heartLabel = libDict["heartLabel"] as? String ?? "心动模式"
-        lib.likedRect = parseRect(libDict["likedRect"])
         lib.tabsVisible = libDict["tabsVisible"] as? Bool ?? false
         lib.tabsSelected = (libDict["tabsSelected"] as? NSNumber)?.intValue ?? 0
         lib.createdCount = (libDict["createdCount"] as? NSNumber)?.intValue ?? 0

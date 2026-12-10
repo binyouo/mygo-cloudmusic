@@ -340,8 +340,9 @@ func TestPhoneChromeMessagesNativeSegmentAndPeerProfile(t *testing.T) {
 	}
 }
 
-// Native iOS 26 library glass slots capture the Liked Songs card and playlist
-// toolbar rects cleanly, settle idle, and handle all native library events.
+// Native iOS 26 library toolbar slot matches frame-1 deterministic geometry
+// with zero jitter on first entry (including when async user counts arrive),
+// settles idle, and handles native library toolbar events.
 func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
 	a := newTestApp()
 	a.phone = true
@@ -358,20 +359,31 @@ func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
+	frame1Rect := a.chromeLibraryTabsRect
+	if frame1Rect.W <= 200 || abs32(frame1Rect.H-40) > 1 {
+		t.Fatalf("expected deterministic frame-1 library tabs slot 40pt tall, got %+v", frame1Rect)
+	}
 	tt.Frame()
-	if a.chromeLikedRect.W <= 200 || abs32(a.chromeLikedRect.H-72) > 1 {
-		t.Fatalf("expected liked card slot 72pt tall, got %+v", a.chromeLikedRect)
+	frame2Rect := a.chromeLibraryTabsRect
+	if abs32(frame2Rect.Y-frame1Rect.Y) > 1.5 || abs32(frame2Rect.W-frame1Rect.W) > 1.5 {
+		t.Fatalf("library tabs slot jumped between frame 1 (%+v) and frame 2 (%+v)", frame1Rect, frame2Rect)
 	}
-	if a.chromeLibraryTabsRect.W <= 200 || abs32(a.chromeLibraryTabsRect.H-40) > 1 {
-		t.Fatalf("expected library tabs slot 40pt tall, got %+v", a.chromeLibraryTabsRect)
+	// Simulating async user counts arriving must not shift the toolbar vertically.
+	a.users[1] = &userData{
+		artistsShown:  true,
+		artists:       []netease.ArtistProfile{{ID: 1, Name: "歌手"}},
+		podcastsShown: true,
+		podcasts:      []netease.Podcast{{ID: 2, Name: "播客"}},
 	}
-	if a.chromeLibraryTabsRect.Y <= a.chromeLikedRect.Y+a.chromeLikedRect.H {
-		t.Fatalf("tabs slot (%+v) must sit below liked card (%+v)", a.chromeLibraryTabsRect, a.chromeLikedRect)
+	tt.Frame()
+	tt.Frame()
+	if abs32(a.chromeLibraryTabsRect.Y-frame2Rect.Y) > 0.5 {
+		t.Fatalf("async user stats shifted library tabs vertically: before=%.2f after=%.2f", frame2Rect.Y, a.chromeLibraryTabsRect.Y)
 	}
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	if tt.FramePending() {
-		t.Fatal("native library chrome slots should stay idle once laid out")
+		t.Fatal("native library chrome slot should stay idle once laid out")
 	}
 
 	a.handleChromeEvent(phonechrome.Event{Type: "libraryTabSelected", Tab: 1})
@@ -385,11 +397,6 @@ func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
 	a.handleChromeEvent(phonechrome.Event{Type: "libraryNewPlaylist"})
 	if !a.naming.open {
 		t.Fatal("expected libraryNewPlaylist to open new playlist dialog")
-	}
-	a.naming.open = false
-	a.handleChromeEvent(phonechrome.Event{Type: "libraryOpenLiked"})
-	if a.route.page != pagePlaylist || a.route.id != 77 {
-		t.Fatalf("expected libraryOpenLiked to open playlist 77, got %+v", a.route)
 	}
 }
 

@@ -103,22 +103,6 @@ func (a *app) handleChromeEvent(ev phonechrome.Event) {
 		}
 	case "settingsTapped":
 		a.openSettings()
-	case "libraryOpenLiked":
-		if a.chromeLikedID != 0 {
-			a.open(route{page: pagePlaylist, id: a.chromeLikedID})
-		} else {
-			for i := range a.mine {
-				if a.mine[i].SpecialType == 5 {
-					a.open(route{page: pagePlaylist, id: a.mine[i].ID})
-					break
-				}
-			}
-		}
-	case "libraryHeartMode":
-		_, _, run := a.heartModeAction()
-		if run != nil {
-			run()
-		}
 	case "libraryTabSelected":
 		if ev.Tab == 0 || ev.Tab == 1 {
 			a.phoneMineTab = ev.Tab
@@ -492,34 +476,14 @@ func (a *app) syncPhoneChrome(c *ui.Context, tr *netease.Track, bottom float32) 
 
 	var libraryState phonechrome.LibraryState
 	if a.route.page == pageLibrary && !inFlow && !hasModal && a.profile != nil {
-		var liked *netease.Playlist
 		created := 0
 		for i := range a.mine {
-			if a.mine[i].SpecialType == 5 {
-				liked = &a.mine[i]
-			} else {
+			if a.mine[i].SpecialType != 5 {
 				created++
 			}
 		}
-		likedCount := 0
-		var likedID int64
-		if liked != nil {
-			likedID = liked.ID
-			likedCount = liked.TrackCount
-			if likedCount <= 0 {
-				likedCount = max(len(liked.Tracks), len(liked.TrackIDs))
-			}
-		}
-		_, heartLabel, _ := a.heartModeAction()
 		libraryState = phonechrome.LibraryState{
 			Visible:            true,
-			LikedVisible:       liked != nil && a.chromeLikedRect.W > 0,
-			LikedID:            likedID,
-			LikedCount:         likedCount,
-			HeartActive:        a.pl.Radio() == heartRadio,
-			HeartStarting:      a.startingRadio() == heartRadio,
-			HeartLabel:         heartLabel,
-			LikedRect:          toChromeRect(a.chromeLikedRect),
 			TabsVisible:        a.chromeLibraryTabsRect.W > 0,
 			TabsSelected:       a.phoneMineTab,
 			CreatedCount:       created,

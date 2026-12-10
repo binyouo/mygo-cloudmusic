@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 
@@ -89,29 +88,43 @@ func (a *app) playlistSongsLoaded(d *playlistRemainder, end int, tracks []neteas
 	}
 	p.Tracks = append(p.Tracks, tracks...)
 	p.TrackOffset = end
+	if d.grow > 0 && len(p.Tracks) > d.grow {
+		if len(a.pl.Queue()) == d.grow {
+			a.pl.ExtendQueue(p.Tracks)
+			d.grow = len(p.Tracks)
+		} else {
+			d.grow = 0
+		}
+	}
+	if play := d.play; play != nil && len(p.Tracks) > 0 {
+		ready := play.id == 0
+		if !ready {
+			for i := range p.Tracks {
+				if p.Tracks[i].ID == play.id {
+					ready = true
+					break
+				}
+			}
+		}
+		if ready || p.TrackOffset >= len(p.TrackIDs) {
+			d.play = nil
+			if a.pl.Current() == play.current {
+				a.playPlaylist(p, play.id, play.shuffle)
+			}
+		}
+	}
 	if p.TrackOffset < len(p.TrackIDs) {
 		if d.play != nil || d.grow > 0 || a.route == (route{page: pagePlaylist, id: p.ID}) {
 			a.morePlaylistSongs(d)
 		}
 		return
 	}
-	if d.grow > 0 {
-		grow := d.grow
-		d.grow = 0
-		if len(a.pl.Queue()) == grow {
-			a.pl.ExtendQueue(p.Tracks)
-		}
-	}
-	if play := d.play; play != nil {
-		d.play = nil
-		if a.pl.Current() == play.current {
-			a.playPlaylist(p, play.id, play.shuffle)
-		}
-	}
+	d.grow = 0
 }
 
-// Play queues the complete playlist on the phone. On desktop, a loaded
-// song can start immediately and the queue grows as the rest arrives.
+// Play starts immediately on the already-loaded songs (both on phone and
+// desktop) while remaining batches load silently in the background and extend
+// the live queue via ExtendQueue.
 func (a *app) playPlaylist(p *netease.Playlist, id int64, shuffle bool) {
 	d := a.remainingPlaylist(p)
 	// A later play choice supersedes one waiting for another playlist's details.
@@ -126,23 +139,24 @@ func (a *app) playPlaylist(p *netease.Playlist, id int64, shuffle bool) {
 				break
 			}
 		}
-	} else if !shuffle {
+	} else if !shuffle && len(p.Tracks) > 0 {
 		at = 0
 	}
+	canPlayNow := len(p.Tracks) > 0 && ((at >= 0 && at < len(p.Tracks)) || (shuffle && id == 0))
 	if p.TrackOffset < len(p.TrackIDs) {
 		d.err = ""
-		if !a.phone && at >= 0 && at < len(p.Tracks) {
+		if canPlayNow {
 			d.grow = len(p.Tracks)
 		} else {
 			d.play = &playlistPlay{id, shuffle, a.pl.Current()}
-			if !a.phone {
-				a.toast = "正在加载完整歌单，完成后播放"
-			}
 		}
 		a.morePlaylistSongs(d)
 		if d.play != nil {
 			return
 		}
+	}
+	if len(p.Tracks) == 0 {
+		return
 	}
 	if shuffle && id == 0 {
 		a.pl.PlayShuffledFrom(p.Tracks, player.QueueSource{Kind: "list", ID: p.ID})
@@ -152,31 +166,6 @@ func (a *app) playPlaylist(p *netease.Playlist, id int64, shuffle bool) {
 		a.pl.ToggleShuffle()
 	}
 	a.pl.PlayQueueFrom(p.Tracks, at, player.QueueSource{Kind: "list", ID: p.ID})
-}
-
-// The wait stays actionable while the listener scrolls or searches the playlist.
-func (a *app) phonePlaylistPending(c *ui.Context) {
-	d := a.playlistMore[a.route.id]
-	if d == nil || d.play == nil {
-		return
-	}
-	p := a.pal
-	label := "正在加载完整歌单"
-	if d.err != "" {
-		label = d.err
-	}
-	ui.Row(c).MinHeight(44).Shrink(0).Padding(0, 10, 0, 16).Gap(6).AlignItems(ui.Center).
-		Background(p.hover).Children(func() {
-		ui.Text(c, label).Grow(1).MinWidth(0).FontSize(13).TextColor(p.muted).SingleLine()
-		if d.err != "" && !a.loadingPl[d.pl.ID] {
-			ui.ButtonBase(c.Key("retry")).MinWidth(44).Height(44).Center().Label("重试加载歌单").
-				OnClick(func() { d.err = ""; a.morePlaylistSongs(d) }).
-				Children(func() { ui.Text(c, "重试").FontSize(14).TextColor(p.accent) })
-		}
-		ui.ButtonBase(c.Key("cancel")).MinWidth(44).Height(44).Center().Label("取消等待播放").
-			OnClick(func() { d.play = nil }).
-			Children(func() { ui.Text(c, "取消").FontSize(14).TextColor(p.accent) })
-	})
 }
 
 // songFilter keeps normalized text and matching indices, never a second song queue.
@@ -364,21 +353,18 @@ func (a *app) clearPlaylistSearch() {
 	a.ls().ScrollTo(0, ui.Start)
 }
 
-// playlistProgress says, under the songs, how many of the playlist's have
-// loaded while the rest load, and retries a batch that failed.
+// playlistProgress loads remaining pages silently and only offers a subtle
+// bottom retry action when a background batch fails.
 func (a *app) playlistProgress(c *ui.Context, p *netease.Playlist) {
 	if p.TrackOffset >= len(p.TrackIDs) {
 		return
 	}
 	d := a.remainingPlaylist(p)
+	if d.err == "" {
+		return
+	}
 	ui.Row(c).Padding(16, 0).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		label := fmt.Sprintf("已加载 %d / %d 首", len(p.Tracks), len(p.TrackIDs))
-		if d.err != "" {
-			label += " · " + d.err
-		}
-		ui.Text(c, label).FontSize(12).TextColor(a.pal.muted)
-		if d.err != "" {
-			a.settingButton(c, "retry", "重试", false).OnClick(func() { d.err = ""; a.morePlaylistSongs(d) })
-		}
+		ui.Text(c, d.err).FontSize(12).TextColor(a.pal.muted)
+		a.settingButton(c, "retry", "重试", false).OnClick(func() { d.err = ""; a.morePlaylistSongs(d) })
 	})
 }

@@ -96,19 +96,21 @@ func TestPhonePlaylistSearchFromScrolledList(t *testing.T) {
 	}
 }
 
-// A song picked from a partial search can retry its missing batch and cancel the deferred play without losing those songs.
-func TestPhonePlaylistSearchCancelsDeferredPlay(t *testing.T) {
+// On the phone, tapping an already-loaded song while remaining pages are still
+// loading starts playing immediately with no top loading banner and silently
+// extends the live queue as each subsequent batch arrives.
+func TestPhonePlaylistPartialPlaysImmediatelyAndExtendsSilently(t *testing.T) {
 	a, p := playlistSearchApp(1)
 	a.phone, a.phoneTab = true, pageLibrary
 	a.pl.Cue([]netease.Track{{ID: 99, Name: "当前歌曲"}})
 	p.TrackOffset = 1
-	for _, id := range []int64{1, 2} {
+	for _, id := range []int64{1, 2, 3} {
 		p.TrackIDs = append(p.TrackIDs, struct {
 			ID int64 `json:"id"`
 		}{id})
 	}
 	d := a.remainingPlaylist(p)
-	requests := make(chan []int64, 3)
+	requests := make(chan []int64, 4)
 	fetch := playlistSongs
 	defer func() { playlistSongs = fetch }()
 	playlistSongs = func(ids []int64) ([]netease.Track, error) {
@@ -119,26 +121,28 @@ func TestPhonePlaylistSearchCancelsDeferredPlay(t *testing.T) {
 	tt := ui.NewTester(a.view, 390, 780)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	ids := wait(t, requests, "remaining song")
+	wait(t, requests, "remaining songs batch")
 	tapPhone(t, tt, "在歌单内搜索")
 	tt.Type("0001")
 	tapPhone(t, tt, p.Tracks[0].Name)
-	if d.play == nil || a.pl.Current().ID != 99 {
-		t.Fatal("tapping the filtered result started an incomplete queue")
+	if a.pl.Current() == nil || a.pl.Current().ID != 1 {
+		t.Fatalf("tapping a loaded song waited instead of playing immediately: current=%+v", a.pl.Current())
 	}
-	a.playlistSongsLoaded(d, 2, nil, errors.New("offline"))
-	tt.Frame()
-	tapPhone(t, tt, "重试加载歌单")
-	if retry := wait(t, requests, "retry from the search results"); !slices.Equal(retry, ids) {
-		t.Fatalf("retry fetched %v instead of %v", retry, ids)
+	if _, found := tt.Find("取消等待播放"); found {
+		t.Fatal("top loading banner must not appear during silent playlist pagination")
 	}
-	tapPhone(t, tt, "取消等待播放")
-	a.playlistSongsLoaded(d, 2, []netease.Track{{ID: 2, Name: "下一首"}}, nil)
-	if len(p.Tracks) != 2 || p.TrackOffset != 2 || d.play != nil {
-		t.Fatalf("cancel left %d playlist songs at offset %d, waiting = %t", len(p.Tracks), p.TrackOffset, d.play != nil)
+	if a.toast != "" {
+		t.Fatalf("silent loading should not show toast, got %q", a.toast)
 	}
-	if a.pl.Current().ID != 99 || len(a.pl.Queue()) != 1 {
-		t.Fatal("canceling the deferred play changed the current queue")
+	// Each arriving page extends the live queue without interrupting playback.
+	a.playlistSongsLoaded(d, 2, []netease.Track{{ID: 2, Name: "歌曲 0002", LocalPath: "/missing/music.wav"}}, nil)
+	wait(t, requests, "next silent page")
+	if len(a.pl.Queue()) != 2 || a.pl.Current().ID != 1 {
+		t.Fatalf("page 2 did not extend live queue: len=%d current=%+v", len(a.pl.Queue()), a.pl.Current())
+	}
+	a.playlistSongsLoaded(d, 3, []netease.Track{{ID: 3, Name: "歌曲 0003", LocalPath: "/missing/music.wav"}}, nil)
+	if len(a.pl.Queue()) != 3 || a.pl.Current().ID != 1 {
+		t.Fatalf("page 3 did not extend live queue: len=%d current=%+v", len(a.pl.Queue()), a.pl.Current())
 	}
 }
 

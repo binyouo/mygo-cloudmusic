@@ -25,10 +25,9 @@ func (a *app) phoneLibrary(c *ui.Context) {
 	winW, _ := c.Size()
 	scroll := a.ps()
 	curScrollY := float32(scroll.Y)
-	if winW > 0 && a.chromeLibraryWinW > 0 && abs32(winW-a.chromeLibraryWinW) > 1 {
-		a.chromeLikedOffsetY = 0
+	sameSession := a.chromeSurfaceScrollPage == pageLibrary && winW > 0 && (a.chromeLibraryWinW == 0 || abs32(winW-a.chromeLibraryWinW) <= 1)
+	if !sameSession {
 		a.chromeLibraryTabsOffsetY = 0
-		a.chromeLikedRect = ui.Rect{}
 		a.chromeLibraryTabsRect = ui.Rect{}
 		a.chromeLibraryScrollDelta = 0
 	} else {
@@ -36,7 +35,6 @@ func (a *app) phoneLibrary(c *ui.Context) {
 	}
 	a.chromeLibraryScrollY = curScrollY
 	a.chromeLibraryWinW = winW
-	a.chromeLibrarySawLiked = false
 	a.chromeLibrarySawTabs = false
 	a.underTop = scroll.Y > 36
 	a.underBottom = true
@@ -113,7 +111,7 @@ func (a *app) phoneLibrary(c *ui.Context) {
 		case i == n-1:
 			ui.Column(c).Height(8).Children(func() { a.endMark(c) })
 		case i < first:
-			a.phoneLibraryTabs(c, created, len(a.saved))
+			a.phoneLibraryTabs(c, created, len(a.saved), topPad, pad, winW, liked != nil, curScrollY)
 		case len(rows) == 0:
 			text := "还没有创建歌单"
 			if a.phoneMineTab == 1 {
@@ -136,16 +134,9 @@ func (a *app) phoneLibrary(c *ui.Context) {
 		}
 	}).Grow(1).TrackScroll(scroll).Padding(topPad, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
 
-	// When the head or tabs row scrolls out of the virtual List's buffer, derive
-	// exact current-frame window rects from their recorded content-space offsets
-	// so the Liked card slides off cleanly and the native Glass tabs row stays pinned.
-	if liked == nil {
-		a.chromeLikedRect = ui.Rect{}
-		a.chromeLikedOffsetY = 0
-		a.chromeLikedID = 0
-	} else if !a.chromeLibrarySawLiked && a.chromeLikedOffsetY > 0 && a.chromeLikedRect.W > 0 {
-		a.chromeLikedRect.Y = a.chromeLikedOffsetY - curScrollY
-	}
+	// When the tabs row scrolls out of the virtual List's buffer, derive its
+	// exact current-frame window rect from its recorded content-space offset so
+	// the native Glass tabs row stays pinned cleanly under the top nav bar.
 	if !signedIn {
 		a.chromeLibraryTabsRect = ui.Rect{}
 		a.chromeLibraryTabsOffsetY = 0
@@ -229,7 +220,9 @@ func (a *app) phoneLibraryAssets(c *ui.Context) {
 		}
 	}
 	tile := func(key string, icon *ui.SVG, title, sub string, run func()) {
-		b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).MinWidth(0).MinHeight(90).Column().AlignItems(ui.Center).Justify(ui.Center).
+		// Fixed Height(94) keeps the assets row height identical before and
+		// after async user counts arrive, preventing any vertical jump on first entry.
+		b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Height(94).Column().AlignItems(ui.Center).Justify(ui.Center).
 			Gap(5).Padding(10, 6, 10, 6).Radius(14).Background(p.hover).FocusRing(false).
 			Label(title).OnClick(run)
 		if b.Pressed() {
@@ -271,7 +264,7 @@ func (a *app) phoneLibraryAssets(c *ui.Context) {
 // segmented capsule, paired with a List/Grid layout toggle and a + (新建歌单)
 // glass orb. On iOS 26 (chromeActive), PhoneGlassLibraryOverlayView renders
 // this row with real native UIGlassContainerEffect + UIGlassEffect.
-func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
+func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int, topPad, pad, winW float32, hasLiked bool, curScrollY float32) {
 	createdText, savedText := "创建歌单", "收藏歌单"
 	if created > 0 {
 		createdText = fmt.Sprintf("创建歌单 (%d)", created)
@@ -287,8 +280,22 @@ func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
 				a.chromeLibraryTabsRect = r
 				a.chromeLibraryTabsOffsetY = r.Y + a.chromeLibraryScrollY
 				a.chromeLibrarySawTabs = true
-			} else {
-				c.Invalidate()
+			} else if winW > 2*pad {
+				// Deterministic frame-1 placement matching Row 0's exact fixed heights
+				// (48 header + 12 gap + optional 88 liked card + 94 assets + 8 pad + 6 top pad)
+				// so the native glass row appears on frame 1 with zero pop-in jitter.
+				estOffsetY := topPad + 48 + 12 + 94 + 8 + 6
+				if hasLiked {
+					estOffsetY += 72 + 4 + 12
+				}
+				a.chromeLibraryTabsRect = ui.Rect{
+					X: pad,
+					Y: estOffsetY - curScrollY,
+					W: winW - 2*pad,
+					H: 40,
+				}
+				a.chromeLibraryTabsOffsetY = estOffsetY
+				a.chromeLibrarySawTabs = true
 			}
 		})
 		return
