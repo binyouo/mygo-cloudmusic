@@ -5,22 +5,13 @@
 // its tone (blurTone): how much more saturated, the offset and how much of
 // the color p3 over it.
 
-// blurAt returns the backdrop's texel p, with its alpha, clamped to its
-// edges.
-float4 blurAt(texture2d<float> t, int2 p, int2 size) { return t.read(uint2(clamp(p, int2(0), size - 1))); }
-
 // blurSample returns the backdrop at q with its alpha, as sampleBackdrop
-// does its color (sampleRGBA).
+// does its color (sampleRGBA), using hardware bilinear filtering.
 float4 blurSample(texture2d<float> t, Effect e, float2 q) {
 	q = framePoint(e, q);
-	float2 u = (q - e.area.xy) / e.down - 0.5f;
-	float2 f = floor(u);
-	float2 w = u - f;
-	int2 p = int2(f);
-	int2 size = int2(e.area.zw);
-	float4 top = blurAt(t, p, size) * (1.0f - w.x) + blurAt(t, p + int2(1, 0), size) * w.x;
-	float4 bot = blurAt(t, p + int2(0, 1), size) * (1.0f - w.x) + blurAt(t, p + int2(1, 1), size) * w.x;
-	return top * (1.0f - w.y) + bot * w.y;
+	constexpr sampler blurSamp(coord::pixel, filter::linear, address::clamp_to_edge);
+	float2 u = clamp((q - e.area.xy) / e.down, float2(0.5f), max(e.area.zw - 0.5f, float2(0.5f)));
+	return t.sample(blurSamp, u);
 }
 
 float4 effect(float2 p, Effect e, texture2d<float> backdrop) {

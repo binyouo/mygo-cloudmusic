@@ -133,6 +133,21 @@ func DecodeBitmap(data []byte) (*Bitmap, error) {
 	return &Bitmap{img: s, w: s.W, h: s.H, remake: func() (*scene.Image, error) { return decodeImage(data) }}, nil
 }
 
+// DecodeBitmapImage decodes data once, returning both the Bitmap (which keeps
+// data for ReleasePixels restoration) and the decoded image.Image so callers
+// extracting color palettes or blurred copies avoid decoding twice.
+func DecodeBitmapImage(data []byte) (*Bitmap, image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, err
+	}
+	s := scene.NewImage(img)
+	if o := exifOrientation(data); o > 1 {
+		s = orient(s, o)
+	}
+	return &Bitmap{img: s, w: s.W, h: s.H, remake: func() (*scene.Image, error) { return decodeImage(data) }}, img, nil
+}
+
 // DecodeBitmapScaled decodes as DecodeBitmap, to a bitmap no longer on either
 // side than maxSide pixels: a list of thumbnails of photos holds the memory of
 // its thumbnails, not of its photos. It doesn't enlarge. Unlike DecodeBitmap it

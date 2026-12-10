@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,11 +54,53 @@ func (a *app) event(c *ui.Context, e *netease.Event) {
 			ui.Text(c, ct.Forwarded).FontSize(13).LineHeight(1.5).TextColor(p.muted).Padding(10, 12).Radius(8).Background(p.hover)
 		}
 		if len(e.Pictures) > 0 {
-			ui.Grid(c).Columns(3).Gap(8).MaxWidth(480).Children(func() {
-				for i, pic := range e.Pictures {
-					ui.Box(c.Key(i)).AspectRatio(1).Children(func() { a.coverFill(c, pic.SquareURL, 400, 8) })
+			grid := ui.Grid(c.Key("pics")).Columns(3).Gap(8).MaxWidth(480)
+			if a.phone {
+				origins := ui.Local(grid, "pic-origins", func() []ui.Rect { return nil })
+				if len(*origins) != len(e.Pictures) {
+					*origins = make([]ui.Rect, len(e.Pictures))
 				}
-			})
+				urls := make([]string, len(e.Pictures))
+				for i, pic := range e.Pictures {
+					urls[i] = pic.SquareURL
+				}
+				grid.Children(func() {
+					for i, pic := range e.Pictures {
+						idx := i
+						thumb := ui.ButtonBase(c.Key(idx)).AspectRatio(1).Radius(8).FocusRing(false).
+							Label(fmt.Sprintf("动态图片 %d", idx+1))
+						phonePressScale(c, thumb, 0.96)
+						mKey := phonePhotoMatch{eventID: e.ID, idx: idx}
+						if a.phoneClaimMatch(mKey) {
+							thumb.Transition(ui.ElementTransition{
+								Match:        mKey,
+								Fly:          true,
+								ScaleContent: true,
+								Animation:    &phoneFullExpandAnim,
+							})
+						}
+						if b := thumb.Bounds(); b.W > 0 {
+							(*origins)[idx] = b
+							if a.phonePhotoGallery != nil && a.phonePhotoGallery.eventID == e.ID && idx < len(a.phonePhotoGallery.origins) {
+								a.phonePhotoGallery.origins[idx] = b
+							}
+						}
+						thumb.Children(func() { a.coverFill(c, pic.SquareURL, 400, 8) })
+						if thumb.Clicked() {
+							if b := thumb.Bounds(); b.W > 0 {
+								(*origins)[idx] = b
+							}
+							a.openPhonePhotoGallery(e.ID, urls, idx, slices.Clone(*origins))
+						}
+					}
+				})
+			} else {
+				grid.Children(func() {
+					for i, pic := range e.Pictures {
+						ui.Box(c.Key(i)).AspectRatio(1).Children(func() { a.coverFill(c, pic.SquareURL, 400, 8) })
+					}
+				})
+			}
 		}
 		switch {
 		case ct.Song != nil:

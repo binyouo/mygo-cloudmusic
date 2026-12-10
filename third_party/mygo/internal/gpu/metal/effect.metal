@@ -29,15 +29,9 @@ float3 backdropAt(texture2d<float> t, int2 p, int2 size) {
 // scene.BackdropImage.Sample does.
 float3 sampleBackdrop(texture2d<float> t, Effect e, float2 q) {
 	q = framePoint(e, q);
-	float2 u = (q - e.area.xy) / e.down - 0.5f;
-	float2 f = floor(u);
-	float2 w = u - f;
-	int2 p = int2(f);
-	int2 size = int2(e.area.zw);
-	float3 top = backdropAt(t, p, size) * (1.0f - w.x) + backdropAt(t, p + int2(1, 0), size) * w.x;
-	float3 bot =
-		backdropAt(t, p + int2(0, 1), size) * (1.0f - w.x) + backdropAt(t, p + int2(1, 1), size) * w.x;
-	return top * (1.0f - w.y) + bot * w.y;
+	constexpr sampler backdropSamp(coord::pixel, filter::linear, address::clamp_to_edge);
+	float2 u = clamp((q - e.area.xy) / e.down, float2(0.5f), max(e.area.zw - 0.5f, float2(0.5f)));
+	return t.sample(backdropSamp, u).rgb;
 }
 
 // effect

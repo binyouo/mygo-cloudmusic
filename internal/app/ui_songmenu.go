@@ -20,8 +20,15 @@ type trackSelection struct {
 func (a *app) songMenu(c *ui.Context, tr *netease.Track, size float32, color ui.Color) ui.Element {
 	b := iconButton(c, iconMore, size, color, "更多")
 	if a.phone {
-		// On the phone the menu is the track actions sheet.
-		b.OnClick(func() { a.phoneTrackTarget = &trackSelection{track: *tr} })
+		// On iOS with native Liquid Glass chrome, present an anchored native glass menu.
+		if b.Clicked() {
+			anchor := b.Bounds()
+			if a.presentNativeTrackMenu(tr, 0, anchor) {
+				return b
+			}
+			a.setPhoneMenuAnchor(anchor)
+			a.phoneTrackTarget = &trackSelection{track: *tr}
+		}
 		return b
 	}
 	b.Menu(a.songItems(tr, 0))
@@ -29,9 +36,15 @@ func (a *app) songMenu(c *ui.Context, tr *netease.Track, size float32, color ui.
 }
 
 func (a *app) phoneTrackActions(c *ui.Context, tr *netease.Track, pid int64, color ui.Color) {
-	iconButton(c, iconMore, 18, color, trackActionsTitle(tr)+"："+tr.Name).Size(44, 44).OnClick(func() {
+	b := iconButton(c, iconMore, 18, color, trackActionsTitle(tr)+"："+tr.Name).Size(44, 44)
+	if b.Clicked() {
+		anchor := b.Bounds()
+		if a.presentNativeTrackMenu(tr, pid, anchor) {
+			return
+		}
+		a.setPhoneMenuAnchor(anchor)
 		a.phoneTrackTarget = &trackSelection{track: *tr, from: pid}
-	})
+	}
 }
 
 func trackActionsTitle(tr *netease.Track) string {
@@ -84,23 +97,31 @@ func (a *app) songActions(tr *netease.Track, item func(string, bool, func()), se
 			item(label, false, func() { a.toggleLike(tr) })
 			separator()
 		}
-		item("复制节目名", false, func() { copyText(tr.Name) })
-		item("复制链接", false, func() { copyText(tr.URL()) })
+		item("复制节目名", false, func() { copyText(tr.Name); a.toast = "已复制节目名" })
+		item("复制链接", false, func() { copyText(tr.URL()); a.toast = "已复制链接" })
 		separator()
 		item("查看播客", false, func() { a.openPage(route{page: pagePodcast, id: tr.PodcastID}) })
 		return
 	}
-	item("复制歌名", false, func() { copyText(tr.Name) })
-	item("复制歌名和歌手", false, func() { copyText(tr.Name + " - " + tr.ArtistNames()) })
+	if a.phone && tr.LocalPath == "" {
+		label := "喜欢"
+		if a.isLiked(tr) {
+			label = "取消喜欢"
+		}
+		item(label, false, func() { a.toggleLike(tr) })
+		separator()
+	}
+	item("复制歌名", false, func() { copyText(tr.Name); a.toast = "已复制歌名" })
+	item("复制歌名和歌手", false, func() { copyText(tr.Name + " - " + tr.ArtistNames()); a.toast = "已复制歌名和歌手" })
 	if tr.LocalPath != "" {
 		if a.phone {
 			item("导入歌词…", a.localPicking || a.localImporting, func() { a.chooseLocalFiles(tr.ID) })
 		}
-		item("复制文件路径", false, func() { copyText(tr.LocalPath) })
+		item("复制文件路径", false, func() { copyText(tr.LocalPath); a.toast = "已复制文件路径" })
 		return
 	}
 	separator()
-	item("复制链接", false, func() { copyText(tr.URL()) })
+	item("复制链接", false, func() { copyText(tr.URL()); a.toast = "已复制链接" })
 	linked := tr.Album.ID != 0
 	for _, ar := range tr.Artists {
 		linked = linked || ar.ID != 0

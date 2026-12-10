@@ -19,8 +19,10 @@ import (
 type surface struct {
 	w      *window
 	handle uintptr
-	// refresh is how many times a second the display refreshes.
-	refresh float64
+	// refresh is how many times a second the display refreshes, and frameRate
+	// is the last requested rate sent to the host (-1 unset).
+	refresh   float64
+	frameRate float64
 
 	pending bool // a frame asked of the host
 	gone    bool
@@ -53,7 +55,7 @@ type surface struct {
 }
 
 func newSurface(w *window) *surface {
-	return &surface{w: w, refresh: 60, fingers: map[int][2]float64{}}
+	return &surface{w: w, refresh: 60, frameRate: -1, fingers: map[int][2]float64{}}
 }
 
 func (s *surface) send(ev platform.SurfaceEvent) bool {
@@ -176,9 +178,10 @@ func (s *surface) foreground() {
 // (Painter.AnimationFrameRate) wakes the app no more often than it draws.
 // Android's Choreographer ticks at the display's rate whatever it is told.
 func (s *surface) SetFrameRate(fps float64) {
-	if s.gone {
+	if s.gone || fps == s.frameRate {
 		return
 	}
+	s.frameRate = fps
 	s.w.b.call(&wire.SetFrameRate{ID: s.w.id, FPS: fps}, nil)
 }
 

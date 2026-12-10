@@ -185,7 +185,11 @@ func (a *app) startHeartMode() {
 		return
 	}
 	if a.pl.Radio() == heartRadio {
-		a.nowPlaying = true
+		if a.phone {
+			a.openPhonePlayer()
+		} else {
+			a.nowPlaying = true
+		}
 		return
 	}
 	if a.startingRadio() == heartRadio {
@@ -294,6 +298,9 @@ func (a *app) fmCard(c *ui.Context) {
 	}
 	card := ui.Box(c.Key("fm-card")).Height(320).Radius(24).Background(ui.Hex("#232328")).TextColor(white).
 		Shadow(0, 18, 44, -16, a.pal.cardShade)
+	if a.phone {
+		a.phoneCardFrame(card, route{page: pageFM})
+	}
 	in := artIn(card, backdrop(art))
 	card.Children(func() {
 		if in < 1 {
@@ -320,7 +327,17 @@ func (a *app) fmCard(c *ui.Context) {
 					label = radioLabel(pl.Radio())
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconRadio).Size(14, 14).TextColor(white.Alpha(0.75))
+					if a.phone {
+						bars := ui.Row(c.Key("fm-detail-bars")).Gap(2).Height(14).AlignItems(ui.End)
+						a.phoneFMBars(bars)
+						bars.Children(func() {
+							for _, h := range []float32{6, 13, 9, 14} {
+								ui.Box(c).Size(2.2, h).Radius(1.1).Background(white.Alpha(0.82))
+							}
+						})
+					} else {
+						ui.Icon(c, iconRadio).Size(14, 14).TextColor(white.Alpha(0.75))
+					}
 					ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(white.Alpha(0.75))
 				})
 				if tr == nil {

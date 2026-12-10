@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -70,6 +71,8 @@ type id = uintptr
 // Metal and Core Graphics structs passed by value.
 type (
 	mtlRegion      struct{ X, Y, Z, W, H, D uint }
+	mtlSize        struct{ W, H, D uint }
+	mtlOrigin      struct{ X, Y, Z uint }
 	mtlScissorRect struct{ X, Y, W, H uint }
 	mtlClearColor  struct{ R, G, B, A float64 }
 	cgSize         struct{ W, H float64 }
@@ -85,13 +88,16 @@ const (
 	pixelFormatRGBA16Float = 115
 	pixelFormatRGBA32Float = 125
 
-	// gpuFamilyMac2 is MTLGPUFamilyMac2.
-	gpuFamilyMac2 = 2002
+	// gpuFamilyApple4 is MTLGPUFamilyApple4 (A11+, covering every iOS 17+
+	// device and Apple Silicon Mac); gpuFamilyMac2 is MTLGPUFamilyMac2.
+	gpuFamilyApple4 = 1004
+	gpuFamilyMac2   = 2002
 
 	usageShaderRead   = 1
 	usageRenderTarget = 4
 	storageShared     = 0
 	storageManaged    = 1
+	storagePrivate    = 2
 
 	loadActionDontCare     = 0
 	loadActionLoad         = 1
@@ -120,19 +126,25 @@ var (
 	createDevice      func() id
 	srgb              uintptr
 	extendedSRGB      uintptr
-	msgReplaceRegion  func(obj id, sel objc.SEL, r mtlRegion, level uint, bytes unsafe.Pointer, bytesPerRow uint)
-	msgGetBytes       func(obj id, sel objc.SEL, bytes unsafe.Pointer, bytesPerRow uint, r mtlRegion, level uint)
-	msgSetClearColor  func(obj id, sel objc.SEL, c mtlClearColor)
-	msgSetSize        func(obj id, sel objc.SEL, s cgSize)
-	msgSetRect        func(obj id, sel objc.SEL, r cgRect)
-	msgRect           func(obj id, sel objc.SEL) cgRect
-	msgSetFloat       func(obj id, sel objc.SEL, v float64)
-	selMu             sync.Mutex
-	selectors         = map[string]objc.SEL{}
-	renderPass        id // MTLRenderPassDescriptor
+	msgReplaceRegion func(obj id, sel objc.SEL, r mtlRegion, level uint, bytes unsafe.Pointer, bytesPerRow uint)
+	msgGetBytes      func(obj id, sel objc.SEL, bytes unsafe.Pointer, bytesPerRow uint, r mtlRegion, level uint)
+	msgSetClearColor func(obj id, sel objc.SEL, c mtlClearColor)
+	msgSetSize       func(obj id, sel objc.SEL, s cgSize)
+	msgSetRect       func(obj id, sel objc.SEL, r cgRect)
+	msgRect          func(obj id, sel objc.SEL) cgRect
+	msgSetFloat      func(obj id, sel objc.SEL, v float64)
+	selMu            sync.Mutex
+	selectors        = map[string]objc.SEL{}
+	renderPass       id // MTLRenderPassDescriptor
 
-	// The selectors sent for each batch, looked up once.
+	// The selectors sent in hot per-frame and per-batch paths, looked up once.
 	selSetPipeline, selSetFragmentTexture, selSetScissorRects, selDraw objc.SEL
+	selDrawSimple, selEndEncoding, selCommandBuffer, selBlitEncoder    objc.SEL
+	selRenderEncoder, selSetTexture, selSetLoadAction                  objc.SEL
+	selSetStoreAction, selSetClearColor, selSetVertexBuffer            objc.SEL
+	selSetFragmentBuffer, selSetVertexBytes, selSetFragmentBytes       objc.SEL
+	selSetFragmentSampler, selCopyFromBuf, selCommit, selPresent       objc.SEL
+	selReplaceRegion                                                   objc.SEL
 
 	dispatchDataCreate, dispatchRelease uintptr
 
@@ -234,6 +246,24 @@ func load() error {
 		selSetFragmentTexture = sel("setFragmentTexture:atIndex:")
 		selSetScissorRects = sel("setScissorRects:count:")
 		selDraw = sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:")
+		selDrawSimple = sel("drawPrimitives:vertexStart:vertexCount:instanceCount:")
+		selEndEncoding = sel("endEncoding")
+		selCommandBuffer = sel("commandBuffer")
+		selBlitEncoder = sel("blitCommandEncoder")
+		selRenderEncoder = sel("renderCommandEncoderWithDescriptor:")
+		selSetTexture = sel("setTexture:")
+		selSetLoadAction = sel("setLoadAction:")
+		selSetStoreAction = sel("setStoreAction:")
+		selSetClearColor = sel("setClearColor:")
+		selSetVertexBuffer = sel("setVertexBuffer:offset:atIndex:")
+		selSetFragmentBuffer = sel("setFragmentBuffer:offset:atIndex:")
+		selSetVertexBytes = sel("setVertexBytes:length:atIndex:")
+		selSetFragmentBytes = sel("setFragmentBytes:length:atIndex:")
+		selSetFragmentSampler = sel("setFragmentSamplerState:atIndex:")
+		selCopyFromBuf = sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:")
+		selCommit = sel("commit")
+		selPresent = sel("presentDrawable:")
+		selReplaceRegion = sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:")
 		srgb, _, _ = purego.SyscallN(colorSpace, *(*uintptr)(ptr(name)))
 		extendedSRGB, _, _ = purego.SyscallN(colorSpace, *(*uintptr)(ptr(extendedName)))
 	})
@@ -269,16 +299,39 @@ func send(obj id, selector string, args ...uintptr) id {
 	return r
 }
 
-// msg2 and msg5 send messages with a selector looked up already and two
-// or five integer arguments, for the calls of each batch: unlike send,
-// they make no copy of their arguments, which purego.SyscallN allocates
-// once.
-func msg2(obj id, selector objc.SEL, a, b uintptr) {
-	purego.SyscallN(msgSend, obj, uintptr(selector), a, b)
+// msg0..msg5 send messages with a selector looked up already and zero to
+// five integer/pointer arguments, using the renderer's heap-owned argument
+// scratch buffer so purego.SyscallN never allocates a variadic slice per call.
+func (r *Renderer) msg0(obj id, selector objc.SEL) id {
+	r.args[0], r.args[1] = obj, uintptr(selector)
+	res, _, _ := purego.SyscallN(msgSend, r.args[:2]...)
+	return res
 }
 
-func msg5(obj id, selector objc.SEL, a, b, c, d, e uintptr) {
-	purego.SyscallN(msgSend, obj, uintptr(selector), a, b, c, d, e)
+func (r *Renderer) msg1(obj id, selector objc.SEL, a uintptr) id {
+	r.args[0], r.args[1], r.args[2] = obj, uintptr(selector), a
+	res, _, _ := purego.SyscallN(msgSend, r.args[:3]...)
+	return res
+}
+
+func (r *Renderer) msg2(obj id, selector objc.SEL, a, b uintptr) {
+	r.args[0], r.args[1], r.args[2], r.args[3] = obj, uintptr(selector), a, b
+	purego.SyscallN(msgSend, r.args[:4]...)
+}
+
+func (r *Renderer) msg3(obj id, selector objc.SEL, a, b, c uintptr) {
+	r.args[0], r.args[1], r.args[2], r.args[3], r.args[4] = obj, uintptr(selector), a, b, c
+	purego.SyscallN(msgSend, r.args[:5]...)
+}
+
+func (r *Renderer) msg4(obj id, selector objc.SEL, a, b, c, d uintptr) {
+	r.args[0], r.args[1], r.args[2], r.args[3], r.args[4], r.args[5] = obj, uintptr(selector), a, b, c, d
+	purego.SyscallN(msgSend, r.args[:6]...)
+}
+
+func (r *Renderer) msg5(obj id, selector objc.SEL, a, b, c, d, e uintptr) {
+	r.args[0], r.args[1], r.args[2], r.args[3], r.args[4], r.args[5], r.args[6] = obj, uintptr(selector), a, b, c, d, e
+	purego.SyscallN(msgSend, r.args[:7]...)
 }
 
 // setScissor sets the scissor rectangle of enc to sc. setScissorRects:count:
@@ -287,7 +340,7 @@ func msg5(obj id, selector objc.SEL, a, b, c, d, e uintptr) {
 // reflection. The rectangle is the renderer's, already on the heap.
 func (r *Renderer) setScissor(enc id, sc gpu.Scissor) {
 	r.scissor = mtlScissorRect{uint(sc.Left), uint(sc.Top), uint(sc.Right - sc.Left), uint(sc.Bottom - sc.Top)}
-	msg2(enc, selSetScissorRects, uintptr(unsafe.Pointer(&r.scissor)), 1)
+	r.msg2(enc, selSetScissorRects, uintptr(unsafe.Pointer(&r.scissor)), 1)
 }
 
 func release(obj *id) {
@@ -374,6 +427,14 @@ type drawState struct {
 	stops    [ringSize]texture
 	// pipes holds the pipeline of each batch built, 0 for none.
 	pipes []id
+	// preBackdrop holds pre-computed backdrop textures for coalesced batches,
+	// and preBackdropBk holds the effective Backdrop (possibly union-merged
+	// with nearby same-blur backdrops) so shaders sample at the right origin.
+	preBackdrop   []id
+	preBackdropBk []scene.Backdrop
+	// batchBox holds conservative screen-space pixel bounds of each batch for
+	// backdrop lookahead coalescing.
+	batchBox []gpu.Scissor
 }
 
 func (d *drawState) release() {
@@ -405,8 +466,12 @@ type formatState struct {
 	holePipe, opaquePipe id
 	// downPipe and blurPipe draw the passes computing the backdrops of
 	// effects, into the textures of backdrop, the second only along rows.
+	// backdropSlots holds pooled private textures for coalesced backdrops
+	// computed during a single render-pass split.
 	downPipe, blurPipe id
 	backdrop           [2]texture
+	backdropSlots      []texture
+	backdropUsed       int
 	// clear is a texel of the frame's color, cleared to it, which a frame
 	// drawn in part copies over what it redraws (see clearArea).
 	clear id
@@ -417,11 +482,28 @@ type formatState struct {
 // Renderer draws scenes into a CAMetalLayer it adds to a view's layer.
 type Renderer struct {
 	device, queue, sampler id
+	// rpd and rpdCA are a reused MTLRenderPassDescriptor and its color
+	// attachment 0, avoiding per-pass autoreleased descriptor allocations.
+	rpd, rpdCA id
+	// staging holds per-slot shared MTLBuffers for stall-free blit uploads
+	// of incremental glyph atlas changes.
+	staging     [ringSize]id
+	stagingCap  [ringSize]int
+	stagingUsed int
 	// shaderBytes holds the uniforms of the shader being drawn, laid out.
 	shaderBytes []byte
 	// scissor is the scissor rectangle setScissor sets last, which it
 	// passes by pointer.
 	scissor mtlScissorRect
+	// globals, passScratch, args, copySize and copyOrigin are heap-owned
+	// scratch values passed by pointer or slice to Metal/purego without
+	// per-call heap allocations.
+	globals     [4]float32
+	passScratch gpu.Pass
+	args        [12]uintptr
+	copySize    mtlSize
+	copyOrigin  mtlOrigin
+	curCB       id // command buffer active during build, for stall-free image blits
 	// lib is the library of the shader, which the pipelines of the classes
 	// of batches are made from as they are first used.
 	lib id
@@ -627,9 +709,12 @@ func (r *Renderer) init() (err error) {
 	}
 	// Specialized pipelines compile on a worker while frames draw: a
 	// Haswell GPU on macOS 14 (through OpenCore Legacy Patcher) hung in
-	// a frame drawn while two of them compiled (#1566). GPUs older than
-	// the Mac2 family keep to the general pipeline, from the first frame.
-	r.canSpecialize = respondsTo(r.device, "supportsFamily:") && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
+	// a frame drawn while two of them compiled (#1566). Both Apple Silicon
+	// GPUs (Apple4+, including all iOS 17+ devices) and Mac2+ GPUs support
+	// specialized pipelines and unblended opaque cores.
+	r.canSpecialize = respondsTo(r.device, "supportsFamily:") &&
+		(byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0 ||
+			byte(send(r.device, "supportsFamily:", gpuFamilyApple4)) != 0)
 	return nil
 }
 
@@ -653,11 +738,14 @@ func (r *Renderer) initGPU() error {
 	defer release(&sampler)
 	empty := r.newTexture(1, 1, pixelFormatRGBA8Unorm, usageShaderRead, []byte{0, 0, 0, 0}, 4)
 	defer release(&empty)
-	if empty == 0 || sampler == 0 {
+	rpd := send(send(renderPass, "alloc"), "init")
+	defer release(&rpd)
+	if empty == 0 || sampler == 0 || rpd == 0 {
 		return errors.New("metal: cannot create a texture")
 	}
-	r.queue, r.sampler, r.empty = queue, sampler, empty
-	queue, sampler, empty = 0, 0, 0
+	r.rpdCA = send(send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0)
+	r.queue, r.sampler, r.empty, r.rpd = queue, sampler, empty, rpd
+	queue, sampler, empty, rpd = 0, 0, 0, 0
 	return nil
 }
 
@@ -1017,8 +1105,24 @@ func (r *Renderer) newTexture(w, h int, format, usage uint, pix []byte, stride i
 	return tex
 }
 
+// newPrivateTexture returns an owned GPU-only w×h texture using
+// MTLStorageModePrivate, enabling Apple Silicon lossless framebuffer
+// compression and avoiding CPU cache coherency overhead.
+func (r *Renderer) newPrivateTexture(w, h int, format, usage uint) id {
+	desc := send(class("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", uintptr(format), uintptr(w), uintptr(h), 0)
+	if desc == 0 {
+		return 0
+	}
+	send(desc, "setUsage:", uintptr(usage))
+	send(desc, "setStorageMode:", storagePrivate)
+	return send(r.device, "newTextureWithDescriptor:", desc)
+}
+
 // syncAtlas uploads what changed in an atlas since the texture had it.
-func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
+// When cb is non-zero and the existing texture is updated incrementally,
+// changes are staged into the current frame slot's shared buffer and copied
+// via a blit command encoder on cb, avoiding synchronous waitLast GPU stalls.
+func (r *Renderer) syncAtlas(cb id, t *texture, a *scene.Atlas, format uint) error {
 	if a == nil {
 		return nil
 	}
@@ -1034,16 +1138,104 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
 	if full {
 		rects = []image.Rectangle{image.Rect(0, 0, a.W, a.H)}
 	}
-	if len(rects) > 0 {
-		r.waitLast() // frames in flight read this texture
+	if len(rects) == 0 {
+		return nil
 	}
+	if cb != 0 && r.syncAtlasBlit(cb, t, a, rects) {
+		t.ver = a.Version()
+		return nil
+	}
+	r.waitLast() // frames in flight read this texture
 	for _, rc := range rects {
 		src := a.Pix[(rc.Min.Y*a.W+rc.Min.X)*a.BPP:]
 		region := mtlRegion{X: uint(rc.Min.X), Y: uint(rc.Min.Y), W: uint(rc.Dx()), H: uint(rc.Dy()), D: 1}
-		msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), region, 0, unsafe.Pointer(&src[0]), uint(a.W*a.BPP))
+		msgReplaceRegion(t.tex, selReplaceRegion, region, 0, unsafe.Pointer(&src[0]), uint(a.W*a.BPP))
 	}
 	t.ver = a.Version()
 	return nil
+}
+
+// copyFromBuf invokes MTLBlitCommandEncoder's
+// copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:
+// directly via AAPCS64 (where >16-byte structs MTLSize and MTLOrigin are passed
+// by pointer in both register and stack slots, bypassing purego's reflection).
+func (r *Renderer) copyFromBuf(blit, srcBuf id, srcOff, rowBytes, imgBytes uintptr, w, h uint, dstTex id, dstSlice, dstLevel uintptr, ox, oy uint) {
+	r.copySize = mtlSize{W: w, H: h, D: 1}
+	r.copyOrigin = mtlOrigin{X: ox, Y: oy, Z: 0}
+	r.args[0] = blit
+	r.args[1] = uintptr(selCopyFromBuf)
+	r.args[2] = srcBuf
+	r.args[3] = srcOff
+	r.args[4] = rowBytes
+	r.args[5] = imgBytes
+	r.args[6] = uintptr(unsafe.Pointer(&r.copySize))
+	r.args[7] = dstTex
+	r.args[8] = dstSlice
+	r.args[9] = dstLevel
+	r.args[10] = uintptr(unsafe.Pointer(&r.copyOrigin))
+	purego.SyscallN(msgSend, r.args[:11]...)
+}
+
+// stageBlitPixels stages a rectangle of pixel rows into the current frame slot's
+// shared buffer and encodes a GPU blit copy into dstTex, avoiding waitLast stalls.
+func (r *Renderer) stageBlitPixels(cb, dstTex id, pix []byte, srcW, bpp int, rects []image.Rectangle) bool {
+	if runtime.GOARCH != "arm64" || cb == 0 {
+		return false
+	}
+	need := r.stagingUsed
+	for _, rc := range rects {
+		need = (need + 15) &^ 15
+		need += rc.Dx() * rc.Dy() * bpp
+	}
+	buf := &r.staging[r.inUse]
+	capacity := &r.stagingCap[r.inUse]
+	if need > *capacity {
+		// Cannot grow in-place if an earlier upload already recorded copies
+		// from the current slot's staging buffer this frame.
+		if r.stagingUsed > 0 {
+			return false
+		}
+		release(buf)
+		newCap := max(need*3/2, 64*1024)
+		*buf = send(r.device, "newBufferWithLength:options:", uintptr(newCap), 0)
+		if *buf == 0 {
+			*capacity = 0
+			return false
+		}
+		*capacity = newCap
+	}
+	dst := unsafe.Slice((*byte)(ptr(send(*buf, "contents"))), *capacity)
+	blit := r.msg0(cb, selBlitEncoder)
+	if blit == 0 {
+		return false
+	}
+	off := r.stagingUsed
+	srcStride := srcW * bpp
+	for _, rc := range rects {
+		off = (off + 15) &^ 15
+		w, h := rc.Dx(), rc.Dy()
+		rowBytes := w * bpp
+		if rc.Min.X == 0 && w == srcW {
+			srcOff := rc.Min.Y * srcStride
+			copy(dst[off:off+rowBytes*h], pix[srcOff:srcOff+rowBytes*h])
+		} else {
+			for y := range h {
+				srcOff := (rc.Min.Y+y)*srcStride + rc.Min.X*bpp
+				copy(dst[off+y*rowBytes:off+(y+1)*rowBytes], pix[srcOff:srcOff+rowBytes])
+			}
+		}
+		r.copyFromBuf(blit, *buf, uintptr(off), uintptr(rowBytes), 0, uint(w), uint(h), dstTex, 0, 0, uint(rc.Min.X), uint(rc.Min.Y))
+		off += rowBytes * h
+	}
+	r.msg0(blit, selEndEncoding)
+	r.stagingUsed = off
+	return true
+}
+
+// syncAtlasBlit copies rects from a into t.tex using a per-slot staging buffer
+// and a blit encoder on cb, executing in FIFO GPU order after prior frames.
+func (r *Renderer) syncAtlasBlit(cb id, t *texture, a *scene.Atlas, rects []image.Rectangle) bool {
+	return r.stageBlitPixels(cb, t.tex, a.Pix, a.W, a.BPP, rects)
 }
 
 // imageTexture returns the texture of an image, uploading it when new or
@@ -1097,8 +1289,12 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 	} else if t.ver != img.Version() {
 		if pix := img.Pixels(); pix != nil {
-			r.waitLast() // frames in flight read this texture
-			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+			var full [1]image.Rectangle
+			full[0] = image.Rect(0, 0, img.W, img.H)
+			if !r.stageBlitPixels(r.curCB, t.tex, pix, img.W, 4, full[:]) {
+				r.waitLast() // frames in flight read this texture
+				msgReplaceRegion(t.tex, selReplaceRegion, mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+			}
 			t.ver = img.Version()
 			img.Uploaded()
 		}
@@ -1202,20 +1398,21 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 		return 0, nil, r.err
 	}
 	r.frame++
-	if err := r.syncAtlas(&r.mask, s.MaskAtlas, pixelFormatR8Unorm); err != nil {
-		return 0, nil, err
-	}
-	if err := r.syncAtlas(&r.color, s.ColorAtlas, pixelFormatRGBA8Unorm); err != nil {
-		return 0, nil, err
-	}
+	r.stagingUsed = 0
 	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
 	r.pipes.fallbacks = 0
 	r.used = 0
-	cb = send(r.queue, "commandBuffer")
+	cb = r.msg0(r.queue, selCommandBuffer)
 	if !r.checked {
 		if err := need(cb, "command buffer", "renderCommandEncoderWithDescriptor:", "commit", "presentDrawable:", "waitUntilScheduled", "waitUntilCompleted", "status", "blitCommandEncoder"); err != nil {
 			return 0, nil, err
 		}
+	}
+	if err := r.syncAtlas(cb, &r.mask, s.MaskAtlas, pixelFormatR8Unorm); err != nil {
+		return 0, nil, err
+	}
+	if err := r.syncAtlas(cb, &r.color, s.ColorAtlas, pixelFormatRGBA8Unorm); err != nil {
+		return 0, nil, err
 	}
 	// Canvases first, into textures of their own, which the frame samples.
 	s.EachCanvas(func(c *scene.Image) {
@@ -1250,7 +1447,7 @@ func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
 	}
 	if t.tex == 0 || t.w != c.W || t.h != c.H {
 		release(&t.tex)
-		if t.tex = r.newTexture(c.W, c.H, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
+		if t.tex = r.newPrivateTexture(c.W, c.H, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead); t.tex == 0 {
 			return errors.New("metal: cannot create a canvas's texture")
 		}
 		t.w, t.h = c.W, c.H
@@ -1279,13 +1476,13 @@ func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
 	// command buffer keeps until the frame is drawn.
 	if a := cs.MaskAtlas; a != nil && a != r.atlases[0] {
 		r.mask = texture{}
-		if err := r.syncAtlas(&r.mask, a, pixelFormatR8Unorm); err != nil {
+		if err := r.syncAtlas(0, &r.mask, a, pixelFormatR8Unorm); err != nil {
 			return err
 		}
 	}
 	if a := cs.ColorAtlas; a != nil && a != r.atlases[1] {
 		r.color = texture{}
-		if err := r.syncAtlas(&r.color, a, pixelFormatRGBA8Unorm); err != nil {
+		if err := r.syncAtlas(0, &r.color, a, pixelFormatRGBA8Unorm); err != nil {
 			return err
 		}
 	}
@@ -1319,7 +1516,10 @@ func (r *Renderer) build(cb id, s *scene.Scene, d *drawState) (*scene.Scene, err
 	d.b.SplitCorners() // only Metal's shader draws continuous corners
 	d.b.BlurredImage = func(img *scene.Image, bk scene.Backdrop) uintptr { return r.blurImage(cb, img, bk) }
 	d.b.Chroma = r.chromaTexture
+	savedCB := r.curCB
+	r.curCB = cb
 	s = d.b.Build(s, r.imageTexture)
+	r.curCB = savedCB
 	d.b.BlurredImage, d.b.Chroma = nil, nil
 	if err := r.syncStops(d); err != nil {
 		return nil, err
@@ -1397,7 +1597,7 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 	// with the index of its first as the base instance, which
 	// [[instance_id]] includes. What a batch binds, it binds only when it
 	// changed since the last.
-	bindInstances(enc, instBuf)
+	r.bindInstances(enc, instBuf)
 	st := passState{pipe: r.cur.pipeline, image: r.empty, scissor: noScissor}
 	if part != nil && len(part.Rects) > 0 {
 		for _, a := range part.Rects {
@@ -1405,12 +1605,41 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 			st.scissor = a
 		}
 		st.pipe = r.cur.downPipe
-		send(enc, "setFragmentBuffer:offset:atIndex:", instBuf, 0, 0) // clearArea's bytes took its place
+		r.msg3(enc, selSetFragmentBuffer, instBuf, 0, 0) // clearArea's bytes took its place
 	}
-	whole := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
-	areas := whole
+	var wholeBuf [1]gpu.Scissor
+	wholeBuf[0] = gpu.Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
+	areas := wholeBuf[:]
 	if part != nil {
 		areas = part.Rects
+	}
+	hasBackdrops := len(d.b.Backdrops) > 0
+	if hasBackdrops {
+		n := len(d.b.Batches)
+		if cap(d.preBackdrop) < n {
+			d.preBackdrop = make([]id, n)
+		} else {
+			d.preBackdrop = d.preBackdrop[:n]
+			clear(d.preBackdrop)
+		}
+		if cap(d.preBackdropBk) < n {
+			d.preBackdropBk = make([]scene.Backdrop, n)
+		} else {
+			d.preBackdropBk = d.preBackdropBk[:n]
+			clear(d.preBackdropBk)
+		}
+		if cap(d.batchBox) < n {
+			d.batchBox = make([]gpu.Scissor, n)
+		} else {
+			d.batchBox = d.batchBox[:n]
+		}
+		for i, b := range d.b.Batches {
+			if b.Count == 0 || d.pipes[i] == 0 {
+				d.batchBox[i] = gpu.Scissor{}
+				continue
+			}
+			d.batchBox[i] = batchBounds(b, d.b.Instances, frameScissor(b.Scissor, s))
+		}
 	}
 	for i, b := range d.b.Batches {
 		sc := frameScissor(b.Scissor, s)
@@ -1418,34 +1647,45 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 		if b.Count == 0 || sc.Empty() || want == 0 || !meets(sc, areas) {
 			continue
 		}
+		var backdropTex id
+		var backdropBk scene.Backdrop
 		if b.Backdrop != 0 {
-			// The effect shows what is drawn so far.
-			send(enc, "endEncoding")
-			r.readBackdrop(cb, target, d.b.Backdrops[b.Backdrop-1])
-			if enc, err = r.begin(cb, target, loadActionLoad, s, &d.b); err != nil {
-				return err
+			backdropTex = d.preBackdrop[i]
+			if backdropTex == 0 {
+				// End the main render pass once and compute this backdrop plus
+				// any subsequent independent backdrops whose areas are not
+				// modified by intervening draws.
+				r.msg0(enc, selEndEncoding)
+				backdropTex = r.prepareBackdrops(cb, target, instBuf, d, i, areas)
+				if enc, err = r.begin(cb, target, loadActionLoad, s, &d.b); err != nil {
+					return err
+				}
+				r.bindInstances(enc, instBuf)
+				st = passState{pipe: r.cur.pipeline, image: r.empty, scissor: noScissor}
 			}
-			msg2(enc, selSetFragmentTexture, r.cur.backdrop[0].tex, 3)
-			bindInstances(enc, instBuf)
-			st = passState{pipe: r.cur.pipeline, image: r.empty, scissor: noScissor}
+			backdropBk = d.preBackdropBk[i]
+			if b.Shader == nil && backdropTex != st.backdrop {
+				st.backdrop = backdropTex
+				r.msg2(enc, selSetFragmentTexture, backdropTex, 3)
+			}
 		}
 		if want != st.pipe {
 			st.pipe = want
-			purego.SyscallN(msgSend, enc, uintptr(selSetPipeline), want)
+			r.msg1(enc, selSetPipeline, want)
 		}
 		if b.Image != 0 && b.Image != st.image {
 			st.image = b.Image
-			msg2(enc, selSetFragmentTexture, st.image, 2)
+			r.msg2(enc, selSetFragmentTexture, st.image, 2)
 			if b.Chroma != 0 {
-				msg2(enc, selSetFragmentTexture, b.Chroma, 10)
+				r.msg2(enc, selSetFragmentTexture, b.Chroma, 10)
 			}
 		}
 		if clip := or(id(b.ClipMask), r.empty); clip != st.clip {
 			st.clip = clip
-			msg2(enc, selSetFragmentTexture, clip, 4)
+			r.msg2(enc, selSetFragmentTexture, clip, 4)
 		}
 		if b.Shader != nil {
-			r.bindShader(enc, b)
+			r.bindShader(enc, b, backdropTex, backdropBk)
 		}
 		// Drawn once in each rectangle of the part it meets, which are
 		// apart from each other.
@@ -1458,11 +1698,274 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 				st.scissor = in
 				r.setScissor(enc, in)
 			}
-			msg5(enc, selDraw, primitiveTriStrip, 0, 4, uintptr(b.Count), uintptr(b.Start))
+			r.msg5(enc, selDraw, primitiveTriStrip, 0, 4, uintptr(b.Count), uintptr(b.Start))
 		}
 	}
-	send(enc, "endEncoding")
+	r.msg0(enc, selEndEncoding)
 	return nil
+}
+
+// batchBounds returns a conservative screen-space pixel bounding box for the
+// draws of batch b, clamped to sc.
+func batchBounds(b gpu.Batch, insts []gpu.Instance, sc gpu.Scissor) gpu.Scissor {
+	if sc.Empty() || b.Count == 0 {
+		return gpu.Scissor{}
+	}
+	first := true
+	var box gpu.Scissor
+	for _, in := range insts[b.Start : b.Start+b.Count] {
+		if in.Transform0[3] > 0.5 {
+			// Transformed instance: fall back conservatively to its scissor.
+			return sc
+		}
+		e := float32(2)
+		if in.Params[0] == 1 {
+			e = 3*in.Params[2] + 2
+		}
+		l := int32(in.Rect[0] - e)
+		t := int32(in.Rect[1] - e)
+		r := int32(in.Rect[0]+in.Rect[2]+e) + 1
+		bt := int32(in.Rect[1]+in.Rect[3]+e) + 1
+		if first {
+			box = gpu.Scissor{Left: l, Top: t, Right: r, Bottom: bt}
+			first = false
+		} else {
+			box.Left = min(box.Left, l)
+			box.Top = min(box.Top, t)
+			box.Right = max(box.Right, r)
+			box.Bottom = max(box.Bottom, bt)
+		}
+	}
+	return box.Intersect(sc)
+}
+
+// maxBackdropSlots bounds how many independent backdrops are coalesced into a
+// single render-pass split.
+const maxBackdropSlots = 8
+
+// prepareBackdrops computes the backdrop for batch start and lookahead-coalesces
+// any later backdrops whose read areas do not overlap intervening draws,
+// union-merging nearby same-blur backdrops into a single shared blur pass,
+// returning the texture for batch start.
+func (r *Renderer) prepareBackdrops(cb, target, instBuf id, d *drawState, start int, areas []gpu.Scissor) id {
+	f := r.cur
+	f.backdropUsed = 0
+
+	// 1. Collect start and all later independent clean backdrop batches.
+	type cand struct {
+		batchIdx int
+		bk       scene.Backdrop
+		group    int
+	}
+	var cands [maxBackdropSlots * 2]cand
+	nCands := 1
+	cands[0] = cand{batchIdx: start, bk: d.b.Backdrops[d.b.Batches[start].Backdrop-1], group: -1}
+
+	var dirty [48]gpu.Scissor
+	nDirty := 0
+	if bx := d.batchBox[start]; !bx.Empty() {
+		dirty[0] = bx
+		nDirty = 1
+	}
+	for j := start + 1; j < len(d.b.Batches) && nCands < len(cands); j++ {
+		bj := d.b.Batches[j]
+		bx := d.batchBox[j]
+		if bj.Count == 0 || d.pipes[j] == 0 || bx.Empty() || !meets(bx, areas) {
+			continue
+		}
+		if bj.Backdrop != 0 && d.preBackdrop[j] == 0 {
+			bk := d.b.Backdrops[bj.Backdrop-1]
+			area := gpu.Scissor{
+				Left: int32(bk.Area.Min.X), Top: int32(bk.Area.Min.Y),
+				Right: int32(bk.Area.Max.X), Bottom: int32(bk.Area.Max.Y),
+			}
+			clean := true
+			for k := range nDirty {
+				if !area.Intersect(dirty[k]).Empty() {
+					clean = false
+					break
+				}
+			}
+			if clean {
+				cands[nCands] = cand{batchIdx: j, bk: bk, group: -1}
+				nCands++
+			}
+		}
+		if nDirty < len(dirty) {
+			dirty[nDirty] = bx
+			nDirty++
+		} else {
+			break
+		}
+	}
+
+	// 2. Group candidates that share identical blur parameters and overlap or
+	// sit close enough that blurring their union covers <= 1.15x the pixels of
+	// blurring them separately (saving 3 render passes per merged backdrop).
+	type group struct {
+		bk     scene.Backdrop
+		sumPx  int
+		merged bool
+		tex    id
+	}
+	var groups [maxBackdropSlots]group
+	nGroups := 0
+	for i := range nCands {
+		bk := cands[i].bk
+		areaPx := bk.Area.Dx() * bk.Area.Dy()
+		joined := -1
+		for g := range nGroups {
+			gb := &groups[g]
+			if gb.bk.Down != bk.Down || gb.bk.Radius != bk.Radius || gb.bk.Sigma != bk.Sigma {
+				continue
+			}
+			if gb.bk.Area == bk.Area {
+				joined = g
+				break
+			}
+			u := gb.bk.Area.Union(bk.Area)
+			uPx := u.Dx() * u.Dy()
+			if uPx*100 <= (gb.sumPx+areaPx)*115 {
+				gb.bk.Area = u
+				gb.sumPx += areaPx
+				gb.merged = true
+				joined = g
+				break
+			}
+		}
+		if joined >= 0 {
+			cands[i].group = joined
+			continue
+		}
+		if nGroups >= maxBackdropSlots {
+			continue
+		}
+		groups[nGroups] = group{bk: bk, sumPx: areaPx}
+		cands[i].group = nGroups
+		nGroups++
+	}
+	// Repeat one merge pass in case a third nearby box bridged two earlier groups.
+	for a := 0; a < nGroups; a++ {
+		if groups[a].sumPx == 0 {
+			continue
+		}
+		for b := a + 1; b < nGroups; b++ {
+			if groups[b].sumPx == 0 {
+				continue
+			}
+			ga, gb := &groups[a], &groups[b]
+			if ga.bk.Down != gb.bk.Down || ga.bk.Radius != gb.bk.Radius || ga.bk.Sigma != gb.bk.Sigma {
+				continue
+			}
+			u := ga.bk.Area.Union(gb.bk.Area)
+			uPx := u.Dx() * u.Dy()
+			if uPx*100 <= (ga.sumPx+gb.sumPx)*115 {
+				ga.bk.Area = u
+				ga.sumPx += gb.sumPx
+				ga.merged = true
+				gb.sumPx = 0
+				for i := range nCands {
+					if cands[i].group == b {
+						cands[i].group = a
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Render each group once into its pooled private backdrop texture.
+	for g := range nGroups {
+		if groups[g].sumPx == 0 {
+			continue
+		}
+		bk := groups[g].bk
+		w, h := bk.Size()
+		if err := r.ensureBackdropTmp(w, h); err != nil {
+			continue
+		}
+		tex := r.backdropSlot(bk)
+		if tex == 0 {
+			if g == cands[0].group {
+				tex = f.backdrop[0].tex
+			} else {
+				continue
+			}
+		}
+		r.readBackdropInto(cb, target, bk, tex)
+		groups[g].tex = tex
+	}
+
+	// 4. Bind textures and patch merged backdrop origins/sizes for consumers.
+	var insts []gpu.Instance
+	for i := range nCands {
+		g := cands[i].group
+		if g < 0 || groups[g].tex == 0 {
+			continue
+		}
+		idx := cands[i].batchIdx
+		d.preBackdrop[idx] = groups[g].tex
+		gbk := groups[g].bk
+		if groups[g].merged && gbk != cands[i].bk {
+			d.preBackdropBk[idx] = gbk
+			bj := d.b.Batches[idx]
+			if bj.Shader == nil && instBuf != 0 {
+				if insts == nil {
+					insts = unsafe.Slice((*gpu.Instance)(ptr(send(instBuf, "contents"))), len(d.b.Instances))
+				}
+				tw, th := gbk.Size()
+				insts[bj.Start].UV = [4]float32{
+					float32(gbk.Area.Min.X), float32(gbk.Area.Min.Y),
+					float32(tw), float32(th),
+				}
+			}
+		}
+	}
+	return d.preBackdrop[start]
+}
+
+// ensureBackdropTmp grows the temporary blur ping-pong textures when a merged
+// backdrop is wider or taller than any single unmerged backdrop in the scene.
+func (r *Renderer) ensureBackdropTmp(w, h int) error {
+	f := r.cur
+	if w <= 0 || h <= 0 || (f.backdrop[0].w >= w && f.backdrop[0].h >= h) {
+		return nil
+	}
+	nw, nh := max(w+w/4, f.backdrop[0].w), max(h+h/4, f.backdrop[0].h)
+	for i := range f.backdrop {
+		t := &f.backdrop[i]
+		release(&t.tex)
+		if t.tex = r.newPrivateTexture(nw, nh, f.format, usageRenderTarget|usageShaderRead); t.tex == 0 {
+			t.w, t.h = 0, 0
+			return errors.New("metal: cannot create a backdrop texture")
+		}
+		t.w, t.h = nw, nh
+	}
+	return nil
+}
+
+// backdropSlot returns a private texture slot large enough to hold bk.
+func (r *Renderer) backdropSlot(bk scene.Backdrop) id {
+	f := r.cur
+	w, h := bk.Size()
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	idx := f.backdropUsed
+	for len(f.backdropSlots) <= idx {
+		f.backdropSlots = append(f.backdropSlots, texture{})
+	}
+	t := &f.backdropSlots[idx]
+	if t.tex == 0 || t.w < w || t.h < h {
+		nw, nh := max(w+w/4, t.w), max(h+h/4, t.h)
+		tex := r.newPrivateTexture(nw, nh, f.format, usageRenderTarget|usageShaderRead)
+		if tex == 0 {
+			return 0
+		}
+		release(&t.tex)
+		t.tex, t.w, t.h = tex, nw, nh
+	}
+	f.backdropUsed++
+	return t.tex
 }
 
 // meets reports whether sc meets one of areas.
@@ -1476,11 +1979,11 @@ func meets(sc gpu.Scissor, areas []gpu.Scissor) bool {
 }
 
 // passState is what a pass bound last: its pipeline, the image (texture
-// 2), the clip mask (texture 4, none bound yet while 0) and the scissor
-// rectangle.
+// 2), the backdrop (texture 3), the clip mask (texture 4, none bound yet while 0)
+// and the scissor rectangle.
 type passState struct {
-	pipe, image, clip id
-	scissor           gpu.Scissor
+	pipe, image, backdrop, clip id
+	scissor                     gpu.Scissor
 }
 
 // noScissor stands for no scissor rectangle set yet: a frame's are never
@@ -1489,74 +1992,102 @@ var noScissor = gpu.Scissor{Left: -1, Top: -1, Right: -1, Bottom: -1}
 
 // bindInstances binds the instance buffer of a pass, from its start, for
 // the vertex and the fragment functions.
-func bindInstances(enc, buf id) {
-	send(enc, "setVertexBuffer:offset:atIndex:", buf, 0, 0)
-	send(enc, "setFragmentBuffer:offset:atIndex:", buf, 0, 0)
+func (r *Renderer) bindInstances(enc, buf id) {
+	r.msg3(enc, selSetVertexBuffer, buf, 0, 0)
+	r.msg3(enc, selSetFragmentBuffer, buf, 0, 0)
 }
 
 // maxBytes is the most setFragmentBytes takes; larger uniforms go in a
 // buffer of their own.
 const maxBytes = 4096
 
+// patchUniformFloat overwrites lane wordIdx in packed shader uniform bytes with v.
+func patchUniformFloat(layout *scene.ShaderLayout, buf []byte, wordIdx int, v float32) {
+	if wordIdx >= len(layout.Lanes) {
+		return
+	}
+	at := int(layout.Lanes[wordIdx])
+	if at < 0 || at+4 > len(buf) {
+		return
+	}
+	w := math.Float32bits(v)
+	buf[at] = byte(w)
+	buf[at+1] = byte(w >> 8)
+	buf[at+2] = byte(w >> 16)
+	buf[at+3] = byte(w >> 24)
+}
+
 // bindShader binds what the shader of batch b reads: its uniforms, laid
 // out as its effect says, in buffer 2, and its images in textures 5 to 8.
-func (r *Renderer) bindShader(enc id, b gpu.Batch) {
+func (r *Renderer) bindShader(enc id, b gpu.Batch, backdropTex id, backdropBk scene.Backdrop) {
 	r.shaderBytes = b.Effect.Shader.Pack(r.shaderBytes, b.Uniforms)
+	if backdropBk.Down > 0 {
+		// Patch bridge uniform words for a union-merged backdrop:
+		// words 4,5 = image2 (backdrop) size; words 19,20,21 = backdrop area (origin.x, origin.y, down).
+		tw, th := backdropBk.Size()
+		l := b.Effect.Shader
+		patchUniformFloat(l, r.shaderBytes, 2*gpu.BackdropImage, float32(tw))
+		patchUniformFloat(l, r.shaderBytes, 2*gpu.BackdropImage+1, float32(th))
+		patchUniformFloat(l, r.shaderBytes, 19, float32(backdropBk.Area.Min.X))
+		patchUniformFloat(l, r.shaderBytes, 20, float32(backdropBk.Area.Min.Y))
+		patchUniformFloat(l, r.shaderBytes, 21, float32(backdropBk.Down))
+	}
 	if n := len(r.shaderBytes); n > 0 && n <= maxBytes {
-		send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(&r.shaderBytes[0])), uintptr(n), 2)
+		r.msg3(enc, selSetFragmentBytes, uintptr(unsafe.Pointer(&r.shaderBytes[0])), uintptr(n), 2)
 	} else if n > 0 {
 		buf := send(r.device, "newBufferWithBytes:length:options:", uintptr(unsafe.Pointer(&r.shaderBytes[0])), uintptr(n), 0)
-		send(enc, "setFragmentBuffer:offset:atIndex:", buf, 0, 2)
+		r.msg3(enc, selSetFragmentBuffer, buf, 0, 2)
 		release(&buf) // the encoder keeps it
 	}
 	for i, t := range b.Textures {
 		if i == gpu.BackdropImage && b.Backdrop != 0 {
 			// A shader reading its backdrop reads it as this image.
-			t = uintptr(r.cur.backdrop[0].tex)
+			t = uintptr(backdropTex)
 		}
-		send(enc, "setFragmentTexture:atIndex:", or(id(t), r.empty), uintptr(5+i))
+		r.msg2(enc, selSetFragmentTexture, or(id(t), r.empty), uintptr(5+i))
 	}
 }
 
 // begin starts encoding the drawing of s into target, which it clears or
 // keeps (load), with the state the instances draw with.
 func (r *Renderer) begin(cb, target id, load uintptr, s *scene.Scene, b *gpu.Builder) (id, error) {
-	rpd := send(renderPass, "renderPassDescriptor")
-	ca := send(send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0)
-	send(ca, "setTexture:", target)
-	send(ca, "setLoadAction:", load)
-	send(ca, "setStoreAction:", storeActionStore)
-	c := s.Clear.Premul(1)
-	msgSetClearColor(ca, sel("setClearColor:"), mtlClearColor{float64(c[0]), float64(c[1]), float64(c[2]), float64(c[3])})
-	enc := send(cb, "renderCommandEncoderWithDescriptor:", rpd)
+	ca := r.rpdCA
+	r.msg1(ca, selSetTexture, target)
+	r.msg1(ca, selSetLoadAction, load)
+	r.msg1(ca, selSetStoreAction, storeActionStore)
+	if load == loadActionClear {
+		c := s.Clear.Premul(1)
+		msgSetClearColor(ca, selSetClearColor, mtlClearColor{float64(c[0]), float64(c[1]), float64(c[2]), float64(c[3])})
+	}
+	enc := r.msg1(cb, selRenderEncoder, r.rpd)
 	if !r.checked {
 		if err := need(enc, "render encoder", "setRenderPipelineState:", "setVertexBytes:length:atIndex:", "setVertexBuffer:offset:atIndex:",
 			"setFragmentBuffer:offset:atIndex:", "setFragmentBytes:length:atIndex:", "setFragmentTexture:atIndex:", "setFragmentSamplerState:atIndex:",
 			"setScissorRects:count:", "drawPrimitives:vertexStart:vertexCount:instanceCount:", "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
 			"endEncoding"); err != nil {
 			if enc != 0 {
-				send(enc, "endEncoding")
+				r.msg0(enc, selEndEncoding)
 			}
 			return 0, err
 		}
 		r.checked = true
 	}
-	send(enc, "setRenderPipelineState:", r.cur.pipeline)
+	r.msg1(enc, selSetPipeline, r.cur.pipeline)
 	// The frame's size, and whether its target keeps colors outside the
 	// sRGB gamut.
-	globals := [4]float32{float32(s.Width), float32(s.Height), 0, 0}
+	r.globals = [4]float32{float32(s.Width), float32(s.Height), 0, 0}
 	if b.Wide {
-		globals[2] = 1
+		r.globals[2] = 1
 	}
-	send(enc, "setVertexBytes:length:atIndex:", uintptr(unsafe.Pointer(&globals[0])), unsafe.Sizeof(globals), 1)
-	send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(&globals[0])), unsafe.Sizeof(globals), 1)
-	send(enc, "setFragmentSamplerState:atIndex:", r.sampler, 0)
-	send(enc, "setFragmentTexture:atIndex:", or(r.mask.tex, r.empty), 0)
-	send(enc, "setFragmentTexture:atIndex:", or(r.color.tex, r.empty), 1)
-	send(enc, "setFragmentTexture:atIndex:", r.empty, 2)
-	send(enc, "setFragmentTexture:atIndex:", r.empty, 3)
-	send(enc, "setFragmentTexture:atIndex:", or(r.stopsTex, r.empty), 9)
-	send(enc, "setFragmentTexture:atIndex:", r.empty, 10) // chroma (gpu.Batch.Chroma)
+	r.msg3(enc, selSetVertexBytes, uintptr(unsafe.Pointer(&r.globals[0])), unsafe.Sizeof(r.globals), 1)
+	r.msg3(enc, selSetFragmentBytes, uintptr(unsafe.Pointer(&r.globals[0])), unsafe.Sizeof(r.globals), 1)
+	r.msg2(enc, selSetFragmentSampler, r.sampler, 0)
+	r.msg2(enc, selSetFragmentTexture, or(r.mask.tex, r.empty), 0)
+	r.msg2(enc, selSetFragmentTexture, or(r.color.tex, r.empty), 1)
+	r.msg2(enc, selSetFragmentTexture, r.empty, 2)
+	r.msg2(enc, selSetFragmentTexture, r.empty, 3)
+	r.msg2(enc, selSetFragmentTexture, or(r.stopsTex, r.empty), 9)
+	r.msg2(enc, selSetFragmentTexture, r.empty, 10) // chroma (gpu.Batch.Chroma)
 	return enc, nil
 }
 
@@ -1566,18 +2097,17 @@ func (r *Renderer) begin(cb, target id, load uintptr, s *scene.Scene, b *gpu.Bui
 func (r *Renderer) clearTexel(cb id, s *scene.Scene) {
 	f := r.cur
 	if f.clear == 0 {
-		if f.clear = r.newTexture(1, 1, f.format, usageRenderTarget|usageShaderRead, nil, 0); f.clear == 0 {
+		if f.clear = r.newPrivateTexture(1, 1, f.format, usageRenderTarget|usageShaderRead); f.clear == 0 {
 			return
 		}
 	}
-	rpd := send(renderPass, "renderPassDescriptor")
-	ca := send(send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0)
-	send(ca, "setTexture:", f.clear)
-	send(ca, "setLoadAction:", loadActionClear)
-	send(ca, "setStoreAction:", storeActionStore)
+	ca := r.rpdCA
+	r.msg1(ca, selSetTexture, f.clear)
+	r.msg1(ca, selSetLoadAction, loadActionClear)
+	r.msg1(ca, selSetStoreAction, storeActionStore)
 	c := s.Clear.Premul(1)
-	msgSetClearColor(ca, sel("setClearColor:"), mtlClearColor{float64(c[0]), float64(c[1]), float64(c[2]), float64(c[3])})
-	send(send(cb, "renderCommandEncoderWithDescriptor:", rpd), "endEncoding")
+	msgSetClearColor(ca, selSetClearColor, mtlClearColor{float64(c[0]), float64(c[1]), float64(c[2]), float64(c[3])})
+	r.msg0(r.msg1(cb, selRenderEncoder, r.rpd), selEndEncoding)
 }
 
 // clearArea encodes, into the frame's pass begun with its target loaded,
@@ -1587,13 +2117,13 @@ func (r *Renderer) clearTexel(cb id, s *scene.Scene) {
 // with the down pass's pipeline, and the mask atlas bound again.
 func (r *Renderer) clearArea(enc id, area gpu.Scissor) {
 	f := r.cur
-	p := gpu.Pass{Down: 1}
-	send(enc, "setRenderPipelineState:", f.downPipe)
-	send(enc, "setFragmentTexture:atIndex:", or(f.clear, r.empty), 0)
-	send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(&p)), unsafe.Sizeof(p), 0)
+	r.passScratch = gpu.Pass{Down: 1}
+	r.msg1(enc, selSetPipeline, f.downPipe)
+	r.msg2(enc, selSetFragmentTexture, or(f.clear, r.empty), 0)
+	r.msg3(enc, selSetFragmentBytes, uintptr(unsafe.Pointer(&r.passScratch)), unsafe.Sizeof(r.passScratch), 0)
 	r.setScissor(enc, area)
-	send(enc, "drawPrimitives:vertexStart:vertexCount:instanceCount:", primitiveTriStrip, 0, 4, 1)
-	send(enc, "setFragmentTexture:atIndex:", or(r.mask.tex, r.empty), 0)
+	r.msg4(enc, selDrawSimple, primitiveTriStrip, 0, 4, 1)
+	r.msg2(enc, selSetFragmentTexture, or(r.mask.tex, r.empty), 0)
 }
 
 // syncStops uploads the stops of the gradients d's builder built into the
@@ -1619,7 +2149,7 @@ func (r *Renderer) syncStops(d *drawState) error {
 		data = append(data, 0)
 	}
 	d.b.Stops = data[:len(d.b.Stops)]
-	msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(w), H: uint(h), D: 1}, 0, unsafe.Pointer(&data[0]), uint(w*16))
+	msgReplaceRegion(t.tex, selReplaceRegion, mtlRegion{W: uint(w), H: uint(h), D: 1}, 0, unsafe.Pointer(&data[0]), uint(w*16))
 	r.stopsTex = t.tex
 	return nil
 }
@@ -1645,7 +2175,7 @@ func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr
 		if t.w < w || t.h < h {
 			release(&t.tex)
 			nw, nh := max(w, t.w), max(h, t.h)
-			if t.tex = r.newTexture(nw, nh, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
+			if t.tex = r.newPrivateTexture(nw, nh, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead); t.tex == 0 {
 				*t = texture{}
 				return 0
 			}
@@ -1659,7 +2189,7 @@ func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr
 	r.used++
 	if out.tex == 0 || out.w != w || out.h != h {
 		release(&out.tex)
-		if out.tex = r.newTexture(w, h, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead, nil, 0); out.tex == 0 {
+		if out.tex = r.newPrivateTexture(w, h, pixelFormatBGRA8Unorm, usageRenderTarget|usageShaderRead); out.tex == 0 {
 			*out = texture{}
 			return 0
 		}
@@ -1678,37 +2208,38 @@ func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr
 	return uintptr(out.tex)
 }
 
-// readBackdrop encodes the passes computing the backdrop bk of what
-// target holds, into r.cur.backdrop[0].
-func (r *Renderer) readBackdrop(cb, target id, bk scene.Backdrop) {
+// readBackdropInto encodes the passes computing the backdrop bk of what
+// target holds directly into dst.
+func (r *Renderer) readBackdropInto(cb, target id, bk scene.Backdrop, dst id) {
 	f := r.cur
 	w, h := bk.Size()
 	p := gpu.DownPass(bk, [2]int32{})
-	r.pass(cb, f.downPipe, target, f.backdrop[0].tex, w, h, &p)
 	if bk.Radius == 0 {
+		r.pass(cb, f.downPipe, target, dst, w, h, &p)
 		return
 	}
+	r.pass(cb, f.downPipe, target, f.backdrop[0].tex, w, h, &p)
 	p = gpu.BlurPass(bk, [2]int32{1, 0})
 	r.pass(cb, f.blurPipe, f.backdrop[0].tex, f.backdrop[1].tex, w, h, &p)
 	p = gpu.BlurPass(bk, [2]int32{0, 1})
-	r.pass(cb, f.blurPipe, f.backdrop[1].tex, f.backdrop[0].tex, w, h, &p)
+	r.pass(cb, f.blurPipe, f.backdrop[1].tex, dst, w, h, &p)
 }
 
 // pass encodes drawing the w×h texels at the start of dst with pipe,
 // which reads src.
 func (r *Renderer) pass(cb, pipe, src, dst id, w, h int, p *gpu.Pass) {
-	rpd := send(renderPass, "renderPassDescriptor")
-	ca := send(send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0)
-	send(ca, "setTexture:", dst)
-	send(ca, "setLoadAction:", loadActionDontCare)
-	send(ca, "setStoreAction:", storeActionStore)
-	enc := send(cb, "renderCommandEncoderWithDescriptor:", rpd)
-	send(enc, "setRenderPipelineState:", pipe)
-	send(enc, "setFragmentTexture:atIndex:", src, 0)
-	send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(p)), unsafe.Sizeof(*p), 0)
+	ca := r.rpdCA
+	r.msg1(ca, selSetTexture, dst)
+	r.msg1(ca, selSetLoadAction, loadActionDontCare)
+	r.msg1(ca, selSetStoreAction, storeActionStore)
+	enc := r.msg1(cb, selRenderEncoder, r.rpd)
+	r.msg1(enc, selSetPipeline, pipe)
+	r.msg2(enc, selSetFragmentTexture, src, 0)
+	r.passScratch = *p
+	r.msg3(enc, selSetFragmentBytes, uintptr(unsafe.Pointer(&r.passScratch)), unsafe.Sizeof(r.passScratch), 0)
 	r.setScissor(enc, gpu.Scissor{Right: int32(w), Bottom: int32(h)})
-	send(enc, "drawPrimitives:vertexStart:vertexCount:instanceCount:", primitiveTriStrip, 0, 4, 1)
-	send(enc, "endEncoding")
+	r.msg4(enc, selDrawSimple, primitiveTriStrip, 0, 4, 1)
+	r.msg0(enc, selEndEncoding)
 }
 
 // fitBackdrop makes the textures of backdrops as large as the scene built
@@ -1725,7 +2256,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	for i := range f.backdrop {
 		t := &f.backdrop[i]
 		release(&t.tex)
-		if t.tex = r.newTexture(w, h, f.format, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
+		if t.tex = r.newPrivateTexture(w, h, f.format, usageRenderTarget|usageShaderRead); t.tex == 0 {
 			t.w, t.h = 0, 0
 			return errors.New("metal: cannot create a backdrop texture")
 		}
@@ -1876,12 +2407,12 @@ func (r *Renderer) render(s *scene.Scene) error {
 		return nil
 	}
 	if sync {
-		send(cb, "commit")
+		r.msg0(cb, selCommit)
 		send(cb, "waitUntilScheduled")
 		send(drawable, "present")
 	} else {
-		send(cb, "presentDrawable:", drawable)
-		send(cb, "commit")
+		r.msg1(cb, selPresent, drawable)
+		r.msg0(cb, selCommit)
 		// The next frame's drawable, while this one is shown.
 		r.pre.start(r.layer)
 	}
@@ -2034,6 +2565,15 @@ func (r *Renderer) releaseTextures() {
 			release(&r.formats[i].backdrop[j].tex)
 			r.formats[i].backdrop[j] = texture{}
 		}
+		for j := range r.formats[i].backdropSlots {
+			release(&r.formats[i].backdropSlots[j].tex)
+		}
+		r.formats[i].backdropSlots = nil
+		r.formats[i].backdropUsed = 0
+	}
+	for i := range r.staging {
+		release(&r.staging[i])
+		r.stagingCap[i] = 0
 	}
 	r.b.Release()
 	r.b.Classes = r.canSpecialize
@@ -2237,6 +2777,8 @@ func (r *Renderer) Release() {
 		r.ages.Reset()
 		release(&r.empty)
 		release(&r.sampler)
+		release(&r.rpd)
+		r.rpdCA = 0
 		for i := range r.formats {
 			f := &r.formats[i]
 			release(&f.pipeline)

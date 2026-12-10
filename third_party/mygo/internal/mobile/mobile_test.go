@@ -260,3 +260,86 @@ func TestMessageBox(t *testing.T) {
 		t.Errorf("Response = %d, want 1", r)
 	}
 }
+
+// Consecutive queued touch moves for the same finger coalesce to the latest
+// position, while down/up transitions and other fingers stay in order.
+func TestTouchMoveCoalescing(t *testing.T) {
+	touchMsg := func(winID, ptr int, phase string, x, y float64) []byte {
+		return encodeEvent(func(w *wire.Writer) {
+			w.Uvarint(wire.EventTouch)
+			w.Int(winID)
+			w.Int(ptr)
+			w.String(phase)
+			w.String("touch")
+			w.Float(x)
+			w.Float(y)
+			w.Float(1)
+			w.Int(1)
+			w.Float(0.01)
+		})
+	}
+	b := New()
+	b.h = &app{b: b, ready: make(chan struct{})}
+	var got []platform.SurfaceEvent
+	w := &window{b: b, id: 1, h: &surfaceEventRecorder{on: func(ev platform.SurfaceEvent) {
+		got = append(got, ev)
+	}}}
+	w.s = newSurface(w)
+	b.windows[1] = w
+	prev := current.Swap(b)
+	defer current.Store(prev)
+
+	deliver(touchMsg(1, 1, "down", 10, 10), false)
+	deliver(touchMsg(1, 1, "move", 20, 20), false)
+	deliver(touchMsg(1, 1, "move", 30, 30), false)
+	deliver(touchMsg(1, 1, "move", 40, 40), false)
+	deliver(touchMsg(1, 1, "up", 40, 40), false)
+
+	// Queue another burst directly to verify handleAll coalescing too.
+	b.mu.Lock()
+	b.events = append(b.events,
+		event{msg: touchMsg(1, 2, "down", 5, 5)},
+		event{msg: touchMsg(1, 2, "move", 15, 15)},
+		event{msg: touchMsg(1, 2, "move", 25, 25)},
+		event{msg: touchMsg(1, 2, "up", 25, 25)},
+	)
+	b.mu.Unlock()
+
+	b.handleAll()
+
+	var moves []float64
+	var downs, ups int
+	for _, ev := range got {
+		switch ev.Kind {
+		case platform.PointerDown:
+			downs++
+		case platform.PointerUp:
+			ups++
+		case platform.PointerMove:
+			moves = append(moves, ev.X)
+		}
+	}
+	if downs != 2 || ups != 2 {
+		t.Fatalf("downs=%d ups=%d, want 2 and 2", downs, ups)
+	}
+	// Each down emits a PointerMove at the down point, plus one coalesced move.
+	wantMoves := []float64{10, 40, 5, 25}
+	if len(moves) != len(wantMoves) {
+		t.Fatalf("moves = %v, want %v", moves, wantMoves)
+	}
+	for i := range wantMoves {
+		if moves[i] != wantMoves[i] {
+			t.Fatalf("moves[%d] = %v, want %v (all=%v)", i, moves[i], wantMoves[i], moves)
+		}
+	}
+}
+
+type surfaceEventRecorder struct {
+	platform.WindowHandler
+	on func(platform.SurfaceEvent)
+}
+
+func (r *surfaceEventRecorder) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	r.on(ev)
+	return true
+}

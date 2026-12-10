@@ -82,6 +82,10 @@ func (a *app) changed() {
 func (a *app) settingsView(c *ui.Context) {
 	t := *c.Theme()
 	p := paletteFor(&t)
+	if a.phone && p.dark {
+		p.bg = ui.Hex("#222228")
+		p.sidebar = ui.Hex("#2b2b31")
+	}
 	t.Accent, t.AccentText = p.accent, p.onAccent
 	c.SetTheme(&t)
 	if !a.phone {
@@ -95,7 +99,9 @@ func (a *app) settingsView(c *ui.Context) {
 	scroll := ui.Scroll(c).Fill().Padding(24, 28, 32, 28).Gap(8)
 	if a.phone {
 		top, bottom := a.insets(c)
-		scroll.TrackScroll(a.ps()).Padding(top+pageGap, 16, bottom+16, 16).ScrollbarInsets(top, 0, bottom, 0)
+		// Phone inset-grouped sections define their own top margins; keeping Gap(0)
+		// prevents startMark (0pt tall) from shifting the "设置" large title down 8pt.
+		scroll.TrackScroll(a.ps()).Gap(0).Padding(top+pageGap, 16, bottom+16, 16).ScrollbarInsets(top, 0, bottom, 0)
 	}
 	scroll.Children(func() {
 		if a.phone {
@@ -413,12 +419,12 @@ func (a *app) settingsView(c *ui.Context) {
 		group("账号", func() {
 			if a.profile == nil {
 				if a.phone {
-					ui.ButtonBase(c.Key("login")).MinHeight(50).Center().Label("扫码登录").OnClick(func() {
+					ui.ButtonBase(c.Key("login")).MinHeight(50).Center().Label("登录").OnClick(func() {
 						a.showMain()
 						a.openLogin()
 						a.redraw()
 					}).Children(func() {
-						ui.Text(c, "扫码登录").FontSize(16).TextColor(p.accent)
+						ui.Text(c, "登录网易云音乐").FontSize(16).FontWeight(600).TextColor(p.accent)
 					})
 					return
 				}
@@ -449,6 +455,13 @@ func (a *app) settingsView(c *ui.Context) {
 			}
 		})
 
+		if a.phone {
+			group("关于", func() {
+				row("当前版本", "", func() {
+					ui.Text(c, mygo.App.Version()).FontSize(14).TextColor(p.muted).FontFeatures("tnum")
+				})
+			})
+		}
 		if !a.phone && a.updates {
 			group("更新", func() {
 				desc := "每天检查一次是否有新版本"
@@ -485,23 +498,28 @@ func (a *app) settingsChoice(c *ui.Context, key, title, chosen string, choices [
 		return
 	}
 	p := a.pal
-	ui.ButtonBase(c.Key(key)).MinHeight(44).PaddingX(2).Gap(5).AlignItems(ui.Center).
-		Label("选择" + title).Value(chosen).OnClick(func() { a.phoneSetting = key }).Children(func() {
+	trigger := ui.ButtonBase(c.Key(key)).MinHeight(44).PaddingX(2).Gap(5).AlignItems(ui.Center).
+		Label("选择" + title).Value(chosen)
+	trigger.Children(func() {
 		ui.Text(c, chosen).FontSize(15).TextColor(p.muted).SingleLine()
 		ui.Icon(c, iconForward).Size(13, 13).TextColor(p.muted)
 	})
+	if trigger.Clicked() {
+		a.setPhoneMenuAnchor(trigger.Bounds())
+		a.phoneSetting = key
+	}
 	if a.phoneSetting != key {
 		return
 	}
 	dismiss := func() { a.phoneSetting = "" }
-	a.phoneBottomSheet(c.Key(key+"-choices"), title, 66+48*float32(len(choices)), false, dismiss, nil, nil, func() {
+	a.phoneAnchoredPanel(c.Key(key+"-choices"), "setting-"+key, title, 66+48*float32(len(choices)), false, dismiss, nil, func() {
 		ui.Scroll(c.Key("choices")).Grow(1).MinHeight(0).Children(func() {
 			for _, choice := range choices {
 				var check *ui.SVG
 				if choice == chosen {
 					check = iconCheck
 				}
-				phoneOptionRow(c.Key(choice), choice, nil, check, p.text, func() {
+				a.phoneOptionRow(c.Key(choice), choice, nil, check, p.text, func() {
 					dismiss()
 					if choice != chosen {
 						apply(choice)

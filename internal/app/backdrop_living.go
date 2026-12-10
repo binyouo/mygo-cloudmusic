@@ -45,15 +45,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
-var livingShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(livingSource) })
+type livingCache struct {
+	shader *shader.Shader
+	time   shader.Uniform
+	pool   sync.Pool
+}
+
+var livingBundle = sync.OnceValue(func() *livingCache {
+	s := shader.MustCompile(livingSource)
+	c := &livingCache{shader: s, time: s.Uniform("Time")}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
+})
 
 // drawLivingBackdrop paints the living cover in r at clock seconds, then
 // the vibrancy gradient drawBackdrop lays over its wash.
 func drawLivingBackdrop(p *ui.Painter, r ui.Rect, art *artwork, clock float32) {
-	livingShader().Draw(p, r, shader.Options{
-		Uniforms: map[string]any{"Time": clock},
-		Images:   [4]*ui.Bitmap{art.backdrop},
+	lb := livingBundle()
+	vals := lb.pool.Get().(*shader.Values)
+	vals.Float(lb.time, clock)
+	lb.shader.Draw(p, r, shader.Options{
+		Values: vals,
+		Images: [4]*ui.Bitmap{art.backdrop},
 	})
+	lb.pool.Put(vals)
 	drawVibrancy(p, r, true)
 }
 

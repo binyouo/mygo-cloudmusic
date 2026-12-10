@@ -32,18 +32,49 @@ func Fragment(dst vec4, pos vec2) vec4 {
  return vec4(color*shade,1)
 }`
 
-var albumMesh = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(albumMeshSource) })
+type albumMeshCache struct {
+	shader *shader.Shader
+	time   shader.Uniform
+	c0     shader.Uniform
+	c1     shader.Uniform
+	c2     shader.Uniform
+	c3     shader.Uniform
+	pool   sync.Pool
+}
+
+var albumMeshBundle = sync.OnceValue(func() *albumMeshCache {
+	s := shader.MustCompile(albumMeshSource)
+	c := &albumMeshCache{
+		shader: s,
+		time:   s.Uniform("Time"),
+		c0:     s.Uniform("C0"),
+		c1:     s.Uniform("C1"),
+		c2:     s.Uniform("C2"),
+		c3:     s.Uniform("C3"),
+	}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
+})
+
+func albumMesh() *shader.Shader { return albumMeshBundle().shader }
 
 // albumPalette clusters actual artwork colors rather than tinting every region with a single hue.
 func albumPalette(img image.Image) [4]ui.Color {
 	small := shrink(img, 16)
+	return albumPaletteFrom(small, 1, ui.Color{})
+}
+
+func albumPaletteFrom(small *image.RGBA, step int, fallback ui.Color) [4]ui.Color {
 	var centers [4][3]float64
 	distance := func(a, b [3]float64) float64 { x, y, z := a[0]-b[0], a[1]-b[1], a[2]-b[2]; return x*x + y*y + z*z }
-	points := make([][3]float64, 0, 256)
-	for y := 0; y < 16; y++ {
-		for x := 0; x < 16; x++ {
-			c := small.RGBAAt(x, y)
-			h, s, v := hsv(float64(c.R)/255, float64(c.G)/255, float64(c.B)/255)
+	var pointBuf [256][3]float64
+	points := pointBuf[:0]
+	b := small.Bounds()
+	for y := 0; y < b.Dy(); y += step {
+		row := y * small.Stride
+		for x := 0; x < b.Dx(); x += step {
+			off := row + x*4
+			h, s, v := hsv(float64(small.Pix[off])/255, float64(small.Pix[off+1])/255, float64(small.Pix[off+2])/255)
 			if s < .08 || v < .20 {
 				continue
 			}
@@ -58,7 +89,10 @@ func albumPalette(img image.Image) [4]ui.Color {
 		}
 	}
 	if len(points) < 4 {
-		base := dominantColor(img).Mix(ui.RGB(90, 90, 100), .4)
+		if fallback == (ui.Color{}) {
+			fallback = dominantColorFrom(small, 1)
+		}
+		base := fallback.Mix(ui.RGB(90, 90, 100), .4)
 		return [4]ui.Color{base, base, base, base}
 	}
 	centers[0] = points[0]
@@ -121,7 +155,9 @@ func drawAlbumMesh(p *ui.Painter, r ui.Rect, art *artwork, tint ui.Color, clock 
 	if art != nil && art.palette[0] != (ui.Color{}) {
 		colors = art.palette
 	}
-	albumMesh().Draw(p, r, shader.Options{Uniforms: map[string]any{
-		"Time": clock, "C0": colors[0], "C1": colors[1], "C2": colors[2], "C3": colors[3],
-	}})
+	mb := albumMeshBundle()
+	vals := mb.pool.Get().(*shader.Values)
+	vals.Float(mb.time, clock).Color(mb.c0, colors[0]).Color(mb.c1, colors[1]).Color(mb.c2, colors[2]).Color(mb.c3, colors[3])
+	mb.shader.Draw(p, r, shader.Options{Values: vals})
+	mb.pool.Put(vals)
 }

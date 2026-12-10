@@ -18,7 +18,12 @@ import (
 // timings may normalise the line's whitespace, so the words are what a
 // word-timed line shows, sung or not.
 func joinLyricWords(words []lyrics.Word) string {
+	n := 0
+	for _, w := range words {
+		n += len(w.Text)
+	}
 	var b strings.Builder
+	b.Grow(n)
 	for _, w := range words {
 		b.WriteString(w.Text)
 	}
@@ -101,7 +106,8 @@ func (a *app) paintPhoneKaraoke(p *ui.Painter, r ui.Rect, k *phoneKaraoke, words
 	type band struct {
 		y, h, right float32
 	}
-	var bands []band
+	var bandBuf [8]band
+	bands := bandBuf[:0]
 	lit := func(rc ui.Rect, right float32) {
 		for i := range bands {
 			if b := &bands[i]; b.y == rc.Y && b.h == rc.H {
@@ -153,11 +159,13 @@ func (a *app) paintPhoneKaraoke(p *ui.Painter, r ui.Rect, k *phoneKaraoke, words
 		})
 	}
 	if edge {
-		// A soft leading edge eases from bright into the dim ahead.
-		fw := st.size * 0.5
-		for j := range 4 {
-			alpha := 0.35 + 0.65*(1-(float32(j)+0.5)/4)
-			p.Clip(ui.Rect{X: r.X + edgeX + float32(j)*fw/4, Y: r.Y + edgeY, W: fw / 4, H: edgeH}, 0, func() {
+		// A soft leading edge eases from bright into the dim ahead in two
+		// steps, keeping karaoke smooth without re-emitting the whole paragraph
+		// four extra times per frame.
+		fw := st.size * 0.45
+		for j := range 2 {
+			alpha := 0.35 + 0.65*(1-(float32(j)+0.5)/2)
+			p.Clip(ui.Rect{X: r.X + edgeX + float32(j)*fw/2, Y: r.Y + edgeY, W: fw / 2, H: edgeH}, 0, func() {
 				p.TextLayout(k.layout, r.X, r.Y, white.Alpha(alpha))
 			})
 		}
@@ -288,7 +296,10 @@ func (a *app) phoneLyricShareRun(tr *netease.Track, state *lyricPaneState) {
 	}
 	mygo.Haptics.Light()
 	// Share shows the sheet and waits for it, so it leaves the UI loop.
-	share := mygo.ShareOptions{Text: text, URL: fmt.Sprintf("https://music.163.com/song?id=%d", tr.ID)}
+	share := mygo.ShareOptions{Text: text}
+	if tr.LocalPath == "" && tr.ID > 0 {
+		share.URL = fmt.Sprintf("https://music.163.com/song?id=%d", tr.ID)
+	}
 	go func() { _ = startShareSheet(share) }()
 }
 
@@ -315,12 +326,12 @@ func (a *app) phoneLyricSharePill(c *ui.Context, tr *netease.Track, state *lyric
 			ui.Text(c, "取消").FontSize(14).FontWeight(600).TextColor(white.Alpha(0.85))
 		})
 		share := ui.ButtonBase(c.Key("share-run")).Height(44).Radius(999).Padding(0, 18).Gap(7).AlignItems(ui.Center).
-			Background(white).Shadow(0, 1, 8, 0, black.Alpha(0.25)).
+			Background(white).TextColor(black).Shadow(0, 1, 8, 0, black.Alpha(0.25)).
 			Label("分享歌词").Description("轻点选择一行来分享").OnClick(func() {
 			a.phoneLyricShareRun(tr, state)
 		})
 		share.Children(func() {
-			ui.Icon(c, iconShare).Size(16, 16).Shrink(0)
+			ui.Icon(c, iconShare).Size(16, 16).TextColor(black).Shrink(0)
 			ui.Text(c, "分享歌词").FontSize(14).FontWeight(600).TextColor(black)
 		})
 	})

@@ -76,20 +76,15 @@ func (a *app) captionsPane(c *ui.Context, tr *netease.Track, h float32) {
 		a.lyricListJump = false
 	}
 	following := a.lyricGlide.pending
-	lag, took := a.lyricGlide.step(c, &a.lyricScroll, a.phone)
+	lag, took := a.lyricGlide.step(c, &a.lyricScroll, true)
 	if a.phone {
 		if took {
 			a.seeking, a.seekStamp, a.seekY = true, c.Now(), a.lyricScroll.Y
 		}
 		a.phoneLyricSeekWatch(c, &a.lyricPaneState)
 	}
-	var scroll ui.Element
-	if a.phone {
-		scroll = ui.Column(c.Key("captions")).Grow(1).MinHeight(0)
-	} else {
-		scroll = ui.Scroll(c.Key("captions")).Grow(1).TrackScroll(&a.lyricScroll).Padding(0, 8, h*0.5, 0)
-	}
-	a.timedLines(c, scroll, lines, pos, cur, lag, linesStyle{size: 24, weight: 700, lineHeight: 1.4, virtual: a.phone, listPadding: h * 0.5}, func() {
+	scroll := ui.Column(c.Key("captions")).Grow(1).MinHeight(0)
+	a.timedLines(c, scroll, lines, pos, cur, lag, linesStyle{size: 24, weight: 700, lineHeight: 1.4, virtual: true, listPadding: h * 0.5}, func() {
 		switch {
 		case cs.work != nil:
 			ui.Text(c, "正在识别…").FontSize(14).FontWeight(600).TextColor(white.Alpha(0.35)).Padding(16, 12)
@@ -97,7 +92,7 @@ func (a *app) captionsPane(c *ui.Context, tr *netease.Track, h float32) {
 			ui.Button(c.Key("retry-captions"), "重试生成后续字幕").MinHeight(44).OnClick(a.retryCaptions)
 		}
 	})
-	if a.phone && following {
+	if following {
 		a.lyricListJump = true
 	}
 }

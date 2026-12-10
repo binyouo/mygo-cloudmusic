@@ -105,6 +105,11 @@ const pressDelay = 100 * time.Millisecond
 // UIKit's long press recognizer and Android's timeout: half a second.
 const longPressDelay = 500 * time.Millisecond
 
+// dragLongPressDelay is how long a finger must hold still on a draggable list
+// row before starting a reorder drag, preventing accidental drags while
+// pausing or scrolling through song lists.
+const dragLongPressDelay = 800 * time.Millisecond
+
 // springOmega is how fast overscrolled content springs back, in radians a
 // second: critically damped, as a spring of stiffness 100 and mass 0.5,
 // which takes about half a second, as a UIScrollView's bounce does.
@@ -828,7 +833,11 @@ func (rt *engine) touchStep(now time.Time) {
 			}
 		}
 		if t.holds != 0 && !t.panning {
-			if now.Sub(t.at) >= longPressDelay {
+			delay := longPressDelay
+			if s := rt.states[t.holds]; s != nil && s.drags() && !s.longPress {
+				delay = dragLongPressDelay
+			}
+			if now.Sub(t.at) >= delay {
 				rt.longPress(t)
 			} else {
 				rt.animating = true

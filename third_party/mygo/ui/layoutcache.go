@@ -152,6 +152,11 @@ func sameLayout(e *node, parent uint64, index int, changed bool) bool {
 	}
 	// What lays it out, against what the last layout saw.
 	fresh := r.ok && r.layout == n-1
+	if fresh && e.kind == kindText && r.tl != nil {
+		if t := e.st.text; t != nil && (t.gen != e.c.rt.gen || (t.at[0] != r.tl && t.at[1] != r.tl)) {
+			fresh = false
+		}
+	}
 	sameText := fresh && r.ts.same(&e.ts)
 	if !sameText {
 		r.ts = layoutOfText(&e.ts)
@@ -180,16 +185,23 @@ func sameLayout(e *node, parent uint64, index int, changed bool) bool {
 	// Elements that lay out by more than they are built with, and those
 	// that change what is inside them as they lay out, whose elements
 	// keep nothing: the next layout finds their states not seen by this
-	// one.
-	self := e.kind == kindInput || e.attach != 0 || e.ghosts
-	tree := e.special ||
+	// one. A plain virtual List does not mutate its rows' layout styles,
+	// so its rows can still reuse their cached subtree layouts across
+	// steady frames and scrolling.
+	listOnly := e.list != nil && e.gridFit == nil && e.list.s.Header == nil && e.overflow == nil && e.form == nil && e.colFit == nil
+	self := e.kind == kindInput || e.attach != 0 || e.ghosts || listOnly
+	tree := (e.special && !listOnly) ||
 		e.leaving != 0 || e.kind == kindText && e.first != nil
 	if tree {
 		keepNoLayout(e)
 	} else {
 		inner := changed || !sameText
 		for c, i := e.first, 0; c != nil; c, i = c.next, i+1 {
-			if !sameLayout(c, e.id, i, inner) {
+			idx := i
+			if listOnly {
+				idx = 0
+			}
+			if !sameLayout(c, e.id, idx, inner) {
 				same = false
 			}
 		}

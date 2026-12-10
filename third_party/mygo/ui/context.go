@@ -796,6 +796,13 @@ type state struct {
 	// scales are the scales its text and its layer rasterized at, once a
 	// transform scaled them (glyphSpace, layerScale).
 	scales *scaleWatches
+	// glyphCache keeps the emitted scene.Glyphs of a steady plain text node
+	// so unchanged frames skip per-glyph atlas hash lookups. glyphX/glyphY
+	// and glyphStable track consecutive frames at the same origin so
+	// scrolling rows never allocate one.
+	glyphCache     *glyphCache
+	glyphX, glyphY float32
+	glyphStable    uint8
 	// ink is what the element and those inside it painted into its layer
 	// in frame inkFrame, in its own space, and lastInk what they painted
 	// in a frame before (keepInk): the layer of a frame holds lastInk, as
@@ -1009,7 +1016,7 @@ func (rt *engine) lookState(id uint64) (s *state, built bool) {
 			s = rt.free[n-1]
 			rt.free[n-1] = nil
 			rt.free = rt.free[:n-1]
-			*s = state{id: id, born: rt.frame, text: s.text}
+			*s = state{id: id, born: rt.frame, text: s.text, glyphCache: s.glyphCache.emptied()}
 		} else {
 			s = &state{id: id, born: rt.frame}
 		}
@@ -1056,7 +1063,7 @@ func (rt *engine) unlook(s *state) {
 	// Locals made on the element's place before Key gave it another
 	// identity are the element's no more.
 	rt.dropped = append(rt.dropped, s.closes...)
-	*s = state{text: s.text.emptied()}
+	*s = state{text: s.text.emptied(), glyphCache: s.glyphCache.emptied()}
 	if len(rt.free) < maxFree {
 		rt.free = append(rt.free, s)
 	}

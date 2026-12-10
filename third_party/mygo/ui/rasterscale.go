@@ -222,7 +222,7 @@ func (p *Painter) glyphSpaceAt(x, y, size float32, moves bool) glyphSpace {
 // rasterized in gs: none, unless moves tells that inline transforms move
 // glyphs, where gs scales them.
 func (gs glyphSpace) inlineTransform(p *Painter, cluster int, moves bool) scene.Affine {
-	if gs.q != 1 && !moves {
+	if !moves {
 		return scene.Affine{}
 	}
 	// In gs's pixels: as the inline element's transform in DIPs is in

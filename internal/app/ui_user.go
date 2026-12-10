@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -220,14 +219,21 @@ func (a *app) userCountLink(c *ui.Context, key, label string, color ui.Color, op
 // userRow is a user in a list, opening their page.
 func (a *app) userRow(c *ui.Context, u *netease.User) {
 	p := a.pal
+	target := route{page: pageUser, id: u.UserID}
 	row := ui.ButtonBase(c).Padding(10, 12).Gap(14).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(u.Nickname)
 	if row.Hovered() {
 		row.Background(p.hover)
 	}
 	row.Children(func() {
-		a.cover(c, u.AvatarURL, 120, 48, 24)
+		av := a.cover(c.Key("user-av"), u.AvatarURL, 120, 48, 24)
+		if a.phone {
+			a.phoneNavArt(av, target)
+		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, u.Nickname).FontSize(14).FontWeight(600).SingleLine()
+			name := ui.Text(c.Key("user-name"), u.Nickname).FontSize(14).FontWeight(600).SingleLine()
+			if a.phone {
+				a.phoneNavTitle(name, target)
+			}
 			if u.Signature != "" {
 				ui.Text(c, u.Signature).FontSize(12.5).TextColor(p.muted).SingleLine()
 			}
@@ -283,16 +289,21 @@ func (a *app) userPhonePage(c *ui.Context, d *userData) {
 		p := a.pal
 		top, _ := a.insets(c)
 		pad := a.pagePadding()
-		ui.Box(c.Key("user-head")).Margin(-(top + pageGap), -pad, 0, -pad).Clip().TextColor(white).Children(func() {
-			a.coverFill(c, u.AvatarURL, 400, 0)
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Material(glass.Blur{Radius: 30}).PassThrough()
+		art := a.art.get(netease.Sized(u.AvatarURL, 400), true)
+		head := ui.Box(c.Key("user-head")).Margin(-(top + pageGap), -pad, 0, -pad).Clip().Background(ui.Hex("#343238")).TextColor(white)
+		in := artIn(head, bitmap(art))
+		head.Children(func() {
+			artImage(c, backdrop(art), 0, in)
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Background(ui.RGBA(0, 0, 0, 0.35))
 			ui.Row(c).ZIndex(1).Padding(top+pageGap+12, pad, 24, pad).Gap(14).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(80, 80).Radius(40).Border(2, white.Alpha(0.8)).Shrink(0).Children(func() {
+				avBox := ui.Box(c.Key("user-head-av")).Size(80, 80).Radius(40).Border(2, white.Alpha(0.8)).Shrink(0)
+				a.phoneNavArt(avBox, a.route)
+				avBox.Children(func() {
 					a.coverFill(c, u.AvatarURL, 200, 40)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-					ui.Text(c, u.Nickname).FontSize(20).FontWeight(700).SingleLine()
+					nameTxt := ui.Text(c.Key("user-head-name"), u.Nickname).FontSize(20).FontWeight(700).SingleLine()
+					a.phoneNavTitle(nameTxt, a.route)
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						a.userCountLink(c, "follows", fmt.Sprintf("%s 关注", count(u.Follows)), white.Alpha(0.75), func() {
 							a.open(route{page: pageRelations, id: id, relation: relationFollowing})
@@ -305,17 +316,24 @@ func (a *app) userPhonePage(c *ui.Context, d *userData) {
 					if u.Signature != "" {
 						ui.Text(c, u.Signature).FontSize(12).TextColor(white.Alpha(0.6)).MaxLines(2).LineHeight(1.3)
 					}
+					if u.ArtistID != 0 {
+						ui.Row(c).Margin(2, 0, 0, 0).Children(func() {
+							btn := ui.ButtonBase(c.Key("user-artist")).Height(32).PaddingX(12).Radius(16).Center().
+								Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
+								TextColor(white).Label("歌手主页").OnClick(func() { a.openArtist(u.ArtistID) })
+							btn.Children(func() {
+								ui.Text(c, "歌手主页").FontSize(12.5).FontWeight(600)
+							})
+						})
+					}
 				})
 			})
 		})
 		// The tabbed card rides over the header's bottom, full-bleed.
 		ui.Column(c).Margin(-16, -pad, 0, -pad).Radius(16, 16, 0, 0).Background(p.bg).Children(func() {
 			labels := []string{"创建的歌单"}
-			if own && d.podcastsShown && len(d.podcasts) > 0 {
-				labels = append(labels, "订阅的播客")
-			}
-			if own && d.artistsShown && len(d.artists) > 0 {
-				labels = append(labels, "关注的歌手")
+			if own {
+				labels = append(labels, "订阅的播客", "关注的歌手")
 			}
 			if a.phoneUserTab >= len(labels) {
 				a.phoneUserTab = 0
@@ -370,10 +388,13 @@ func (a *app) userPhonePodcasts(c *ui.Context, pods []netease.Podcast) {
 		if b.Pressed() || b.Hovered() {
 			b.Background(p.hover)
 		}
+		target := route{page: pagePodcast, id: pod.ID}
 		b.Children(func() {
-			a.cover(c, pod.PicURL, 120, 52, 6)
+			cov := a.cover(c.Key("upod-cov"), pod.PicURL, 120, 52, 6)
+			a.phoneNavArt(cov, target)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, pod.Name).FontSize(16).SingleLine()
+				title := ui.Text(c.Key("upod-name"), pod.Name).FontSize(16).SingleLine()
+				a.phoneNavTitle(title, target)
 				ui.Textf(c, "%d 期", pod.ProgramCount).FontSize(13).TextColor(p.muted).SingleLine()
 			})
 		})
@@ -396,15 +417,19 @@ func (a *app) userPhoneArtists(c *ui.Context, artists []netease.ArtistProfile) {
 		if b.Pressed() || b.Hovered() {
 			b.Background(p.hover)
 		}
+		target := route{page: pageArtist, id: ar.ID}
 		b.Children(func() {
 			photo := ar.Avatar
 			if photo == "" {
 				photo = ar.PicURL
 			}
-			ui.Box(c).Size(48, 48).Radius(24).Shrink(0).Children(func() {
+			av := ui.Box(c.Key("uart-av")).Size(48, 48).Radius(24).Shrink(0)
+			a.phoneNavArt(av, target)
+			av.Children(func() {
 				a.coverFill(c, photo, 120, 24)
 			})
-			ui.Text(c, ar.Name).FontSize(16).SingleLine().Grow(1).MinWidth(0)
+			name := ui.Text(c.Key("uart-name"), ar.Name).FontSize(16).SingleLine().Grow(1).MinWidth(0)
+			a.phoneNavTitle(name, target)
 		})
 		if b.Clicked() {
 			a.open(route{page: pageArtist, id: ar.ID})

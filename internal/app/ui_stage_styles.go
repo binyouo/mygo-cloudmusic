@@ -196,11 +196,48 @@ func partitaRows(l *lyrics.Line, h float32) []partitaRow {
 // opacity fade, swelling a little as it goes.
 func (a *app) partitaLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, h, fade float32, accent ui.Color) {
 	const lookahead = 80 * time.Millisecond
-	rows := partitaRows(l, h)
 	if wordsLength(l.Words) > 40 {
 		f *= 0.8
 	}
 	f *= 0.8
+	if len(l.Words) == 0 {
+		return
+	}
+	sc := &a.stageCache
+	pkey := struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		f, h  float32
+	}{l.At, &l.Words[0], len(l.Words), f, h}
+	if sc.partitaKey != pkey {
+		sc.partitaKey = pkey
+		rows := partitaRows(l, h)
+		rowShapes := make([][]wordShape, len(rows))
+		for ri, row := range rows {
+			words := l.Words[row.from:row.to]
+			shapes := make([]wordShape, len(words))
+			widths := make([]float32, len(words))
+			seed := float64(words[0].Start/time.Millisecond) / 1000
+			for i, w := range words {
+				widths[i], _ = c.MeasureText(0, ui.Span{Text: w.Text, Size: f, Weight: 800})
+				ws := seed + float64(i)*7.13
+				shapes[i] = wordShape{
+					x:      (lineRandom(ws, 1) - 0.5) * 12,
+					y:      (lineRandom(ws, 2) - 0.5) * 12,
+					rotate: (lineRandom(ws, 3) - 0.5) * 6,
+					scale:  row.scale,
+					drift:  (lineRandom(ws, 8) - 0.5) * 20,
+				}
+			}
+			spaceWords(shapes, widths, f*0.1)
+			shapes[len(shapes)-1].margin = 0
+			shapes[len(shapes)-1].last = ri == len(rows)-1
+			rowShapes[ri] = shapes
+		}
+		sc.partitaRows, sc.partitaShapes = rows, rowShapes
+	}
+	rows, rowShapes := sc.partitaRows, sc.partitaShapes
 	grow := 1 + 0.05*(1-fade)
 	ui.Column(c.Key(l.At)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().
 		Opacity(fade).Scale(grow, grow).PassThrough().Children(func() {
@@ -226,24 +263,7 @@ func (a *app) partitaLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, h
 			case since > 0:
 				color, alpha = accent, 1
 			}
-
-			shapes := make([]wordShape, len(words))
-			widths := make([]float32, len(words))
-			seed := float64(words[0].Start/time.Millisecond) / 1000
-			for i, w := range words {
-				widths[i], _ = c.MeasureText(0, ui.Span{Text: w.Text, Size: f, Weight: 800})
-				ws := seed + float64(i)*7.13
-				shapes[i] = wordShape{
-					x:      (lineRandom(ws, 1) - 0.5) * 12,
-					y:      (lineRandom(ws, 2) - 0.5) * 12,
-					rotate: (lineRandom(ws, 3) - 0.5) * 6,
-					scale:  row.scale,
-					drift:  (lineRandom(ws, 8) - 0.5) * 20,
-				}
-			}
-			spaceWords(shapes, widths, f*0.1)
-			shapes[len(shapes)-1].margin = 0
-			shapes[len(shapes)-1].last = ri == len(rows)-1
+			shapes := rowShapes[ri]
 
 			pad := f * (row.scale*1.4 - 1) / 2
 			ui.Row(c.Key(ri)).AlignItems(ui.Center).Padding(3, 8).Margin(max(0, pad), 0, max(0, pad)+10, 0).
@@ -360,36 +380,51 @@ func splitParts(words []lyrics.Word, units [][2]int, n int) []tiltPart {
 // the accent, its characters up and down by turns. The whole line is at
 // opacity fade, rising a little as it goes; with sparks, each word throws
 // them as it is sung.
-func tiltLine(c *ui.Context, l *lyrics.Line, pos time.Duration, w, fade float32, accent ui.Color, sparks bool) {
-	size := min(w*0.06875, 90)
-	avail := w * 0.85
-	style := func(p tiltPart) (weight int, spacing float32) {
-		if p.lean {
-			return 300, 0.15
+func (a *app) tiltLine(c *ui.Context, l *lyrics.Line, pos time.Duration, w, fade float32, accent ui.Color, sparks bool) {
+	if len(l.Words) == 0 {
+		return
+	}
+	sc := &a.stageCache
+	tkey := struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		w     float32
+	}{l.At, &l.Words[0], len(l.Words), w}
+	if sc.tiltKey != tkey {
+		sc.tiltKey = tkey
+		size := min(w*0.06875, 90)
+		avail := w * 0.85
+		style := func(p tiltPart) (weight int, spacing float32) {
+			if p.lean {
+				return 300, 0.15
+			}
+			return 400, 0.08
 		}
-		return 400, 0.08
-	}
-	width := func(p tiltPart) float32 {
-		weight, spacing := style(p)
-		text := ""
-		for _, w := range l.Words[p.from:p.to] {
-			text += w.Text
+		width := func(p tiltPart) float32 {
+			weight, spacing := style(p)
+			var b strings.Builder
+			for _, wd := range l.Words[p.from:p.to] {
+				b.WriteString(wd.Text)
+			}
+			text := strings.TrimSpace(b.String())
+			tw, _ := c.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight})
+			return tw + float32(utf8.RuneCountInString(text))*size*spacing
 		}
-		text = strings.TrimSpace(text)
-		tw, _ := c.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight})
-		return tw + float32(utf8.RuneCountInString(text))*size*spacing
-	}
-	widest := func(parts []tiltPart) float32 {
-		m := float32(0)
-		for _, p := range parts {
-			m = max(m, width(p))
+		widest := func(parts []tiltPart) float32 {
+			m := float32(0)
+			for _, p := range parts {
+				m = max(m, width(p))
+			}
+			return m
 		}
-		return m
+		parts := tiltParts(l, func(parts []tiltPart) bool { return widest(parts) <= avail })
+		if m := widest(parts); m > avail {
+			size *= max(0.5, avail/m)
+		}
+		sc.tiltParts, sc.tiltSize = parts, size
 	}
-	parts := tiltParts(l, func(parts []tiltPart) bool { return widest(parts) <= avail })
-	if m := widest(parts); m > avail {
-		size *= max(0.5, avail/m)
-	}
+	parts, size := sc.tiltParts, sc.tiltSize
 
 	ui.Column(c.Key(l.At)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(14).
 		Translate(0, -12*(1-fade)).Opacity(fade).PassThrough().Children(func() {
@@ -416,15 +451,17 @@ func tiltPartView(c *ui.Context, words []lyrics.Word, part tiltPart, pos time.Du
 	}
 	row := ui.Row(c).AlignItems(ui.Center).Translate(0, rise).Scale(scale, scale).Opacity(in)
 	row.Children(func() {
-		k := 0 // characters so far, not counting spaces
+		k := 0    // characters so far, not counting spaces
+		slot := 0 // sequential element key (stays in Go's small-int cache -> 0 allocs)
 		for wi, word := range words {
 			text := strings.TrimRightFunc(word.Text, unicode.IsSpace)
 			n := utf8.RuneCountInString(text)
 			each := (word.End - word.Start) / time.Duration(max(n, 1))
 			i := 0
-			for _, r := range text {
+			for byteIdx, r := range text {
 				if unicode.IsSpace(r) {
-					ui.Box(c.Key([2]int{wi, i})).Width(size * gap)
+					ui.Box(c.Key(slot)).Width(size * gap)
+					slot++
 					i++
 					continue
 				}
@@ -443,8 +480,10 @@ func tiltPartView(c *ui.Context, words []lyrics.Word, part tiltPart, pos time.Du
 				}
 				s := 1 + swell*pulse
 				shown := ease((since - float32(k)*stagger) / 0.5)
-				ch := ui.Text(c.Key([2]int{wi, i}), string(r)).FontSize(size).FontWeight(weight).NoWrap().
+				chStr := text[byteIdx : byteIdx+utf8.RuneLen(r)]
+				ch := ui.Text(c.Key(slot), chStr).FontSize(size).FontWeight(weight).NoWrap().
 					TextColor(color).MarginEnd(size*spacing).Opacity(shown).Scale(s, s)
+				slot++
 				if part.lean {
 					// Up and down by turns, from twice as far.
 					y := size / 6 * (2 - shown)
@@ -462,7 +501,8 @@ func tiltPartView(c *ui.Context, words []lyrics.Word, part tiltPart, pos time.Du
 				k++
 			}
 			if text != word.Text && wi < len(words)-1 {
-				ui.Box(c.Key([2]int{wi, -1})).Width(size * gap)
+				ui.Box(c.Key(slot)).Width(size * gap)
+				slot++
 			}
 		}
 	})

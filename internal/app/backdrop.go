@@ -41,7 +41,9 @@ var Deep vec4
 var Fog vec4
 
 func hash(p vec2) float {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453)
+	p3 := fract(vec3(p.x, p.y, p.x) * 0.1031)
+	p3 += dot(p3, vec3(p3.y, p3.z, p3.x) + 33.33)
+	return fract((p3.x + p3.y) * p3.z)
 }
 
 func noise(p vec2) float {
@@ -58,7 +60,7 @@ func noise(p vec2) float {
 func fbm(p vec2) float {
 	v := 0.0
 	amp := 0.5
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 4; i++ {
 		v += amp * noise(p)
 		p = p*2.03 + vec2(1.7, 9.2)
 		amp *= 0.5
@@ -98,7 +100,29 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
-var fogShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(fogSource) })
+type fogCache struct {
+	shader *shader.Shader
+	time   shader.Uniform
+	bass   shader.Uniform
+	deep   shader.Uniform
+	fog    shader.Uniform
+	pool   sync.Pool
+}
+
+var fogBundle = sync.OnceValue(func() *fogCache {
+	s := shader.MustCompile(fogSource)
+	c := &fogCache{
+		shader: s,
+		time:   s.Uniform("Time"),
+		bass:   s.Uniform("Bass"),
+		deep:   s.Uniform("Deep"),
+		fog:    s.Uniform("Fog"),
+	}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
+})
+
+func fogShader() *shader.Shader { return fogBundle().shader }
 
 // backdropFPS is how often the background is painted while it moves.
 const backdropFPS = 30
@@ -164,7 +188,7 @@ func (a *app) drawPlayingBackdrop(c *ui.Context, layer ui.Element, art *artwork,
 		fog, flow := wantFog && !sheetMoving, wantFlow && !sheetMoving
 		div := float32(8)
 		if fog && gpu {
-			div = 2
+			div = 3
 		} else if flow && gpu {
 			div = 4
 		}
@@ -193,9 +217,9 @@ func (a *app) drawPlayingBackdrop(c *ui.Context, layer ui.Element, art *artwork,
 		moving := (fog || flow || living) && gpu && !still && !sheetMoving
 		due := now.Sub(bd.at) >= backdropFrame-2*time.Millisecond
 		moved := moving && (pl.Playing() || bd.speed > 0 || bd.level.group(0, 6) > 0.004)
-		if due || !a.phone {
-			// Lyric-only frames keep the cached fog and skip audio
-			// spectrum sampling until a new fog frame is due.
+		if due {
+			// Lyric-only and hover frames keep the cached backdrop and skip
+			// audio spectrum sampling until a new backdrop frame is due.
 			var lv [player.Bands]float32
 			var live bool
 			if moving && fog && pl.Playing() {
@@ -251,11 +275,7 @@ func (a *app) drawPlayingBackdrop(c *ui.Context, layer ui.Element, art *artwork,
 			paint()
 		}
 		if moving && moved {
-			if a.phone {
-				p.AnimationFrameRate(backdropFPS)
-			} else {
-				p.After(backdropFrame)
-			}
+			p.AnimationFrameRate(backdropFPS)
 		}
 	})
 }
@@ -344,9 +364,11 @@ func backdropColors(tint ui.Color) (top, foot ui.Color) {
 // drawFog paints the fog of tint in r at drift seconds, lit by bass.
 func drawFog(p *ui.Painter, r ui.Rect, tint ui.Color, drift, bass float32) {
 	deep, fog := fogColors(tint)
-	fogShader().Draw(p, r, shader.Options{Uniforms: map[string]any{
-		"Time": drift, "Bass": min(bass, 1), "Deep": deep, "Fog": fog,
-	}})
+	fb := fogBundle()
+	vals := fb.pool.Get().(*shader.Values)
+	vals.Float(fb.time, drift).Float(fb.bass, min(bass, 1)).Color(fb.deep, deep).Color(fb.fog, fog)
+	fb.shader.Draw(p, r, shader.Options{Values: vals})
+	fb.pool.Put(vals)
 }
 
 // fogColors returns the deep shade behind the fog and the fog's own for a

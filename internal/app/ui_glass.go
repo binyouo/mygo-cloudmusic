@@ -1,11 +1,9 @@
 package app
 
 import (
-	"math"
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -23,6 +21,10 @@ const (
 	// glassLens is the nested selection pill inside a glass bar; raising
 	// Lift (0→1) morphs it into a clear magnifying Liquid Glass droplet.
 	glassLens
+	// glassSheet is the deeply frosted refractive Liquid Glass material used by
+	// floating context popovers, card modals, and bottom sheets so scrolled rows
+	// remain crisp while underlying artwork refracts cleanly around the rim.
+	glassSheet
 )
 
 // liquidGlass is a custom ui.Material rendered by a GPU/CPU fragment shader
@@ -102,18 +104,44 @@ func (g liquidGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32)
 
 	switch g.Kind {
 	case glassClear:
-		blur = 6.0
+		blur = 5.0
 		bezel = min(m*0.46, 14.0)
-		refraction = bezel * 0.90
-		dispersion = 0.24
-		sat = 1.32
-		veil = ui.RGBA(22, 24, 30, 0.16)
-		rimPeak = 0.52
-		rimAmbient = 0.06
-		rimWidth = 0.92
-		sheen = 0.032
-		caustic = 0.025
+		refraction = bezel * 0.92
+		dispersion = 0.25
+		sat = 1.38
+		veil = ui.RGBA(20, 22, 28, 0.14)
+		rimPeak = 0.62
+		rimAmbient = 0.08
+		rimWidth = 0.95
+		sheen = 0.036
+		caustic = 0.028
 		edgeDark = 0.0
+
+	case glassSheet:
+		blur = 22.0
+		bezel = min(m*0.18, 22.0)
+		refraction = bezel * 0.55
+		if dark {
+			dispersion = 0.16
+			sat = 1.55
+			veil = ui.RGBA(28, 30, 36, 0.64)
+			rimPeak = 0.48
+			rimAmbient = 0.08
+			rimWidth = 1.0
+			sheen = 0.024
+			caustic = 0.018
+			edgeDark = 0.0
+		} else {
+			dispersion = 0.14
+			sat = 1.38
+			veil = ui.RGBA(248, 249, 252, 0.72)
+			rimPeak = 0.86
+			rimAmbient = 0.16
+			rimWidth = 1.0
+			sheen = 0.032
+			caustic = 0.020
+			edgeDark = 0.06
+		}
 
 	case glassLens:
 		bezel = min(m*0.46, 13.0)
@@ -147,7 +175,10 @@ func (g liquidGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32)
 		}
 
 	default: // glassRegular
-		blur = 9.5
+		// 10.75pt (32.25px @ 3x) crosses the GPU 1/8-res downsampling threshold
+		// (>= 32px), cutting backdrop blur texels 4x and kernel taps ~2x while
+		// matching iOS 26 Liquid Glass softness.
+		blur = 10.75
 		bezel = min(m*0.45, 15.0)
 		refraction = bezel * 0.78
 		if dark {
@@ -203,28 +234,55 @@ func (g liquidGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32)
 
 	rad := min(max(radii[0], radii[1], radii[2], radii[3]), m/2)
 
+	// Fast path for the resting tab selection pill (glassLens with no active
+	// drag lift): it sits directly over the already-blurred tab bar capsule, so
+	// painting its translucent fill, top sheen and crisp rim directly avoids a
+	// nested backdrop read and extra GPU render-pass split on every frame.
+	if g.Kind == glassLens && lift <= 0.01 && g.grow <= 0.01 {
+		p.FillRadii(box, radii, veil)
+		if sheen > 0.001 {
+			p.FillGradient(box, ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{Color: ui.RGBA(255, 255, 255, sheen*1.6), At: 0},
+					{Color: ui.RGBA(255, 255, 255, 0), At: 0.48},
+				},
+			}, rad)
+		}
+		if rimAlpha := min(rimPeak*0.45+rimAmbient, 0.72); rimAlpha > 0.01 {
+			p.Stroke(box, ui.RGBA(255, 255, 255, rimAlpha), rad, max(0.5, rimWidth*0.7))
+		}
+		return
+	}
+
 	// Primary key light from top-left (~-56°), matching iOS overhead speculars.
-	const lightAngle = -0.98
-	liquidGlassShader().Draw(p, box, shader.Options{
+	const (
+		lightX = float32(0.55702284)  // cos(-0.98)
+		lightY = float32(-0.83049715) // sin(-0.98)
+	)
+	lg := liquidGlassBundle()
+	vals := lg.pool.Get().(*shader.Values)
+	vals.
+		Float(lg.radius, rad).
+		Float(lg.bezel, bezel).
+		Float(lg.refraction, refraction).
+		Float(lg.dispersion, dispersion).
+		Float(lg.saturation, sat).
+		Color(lg.veil, veil).
+		Vec4(lg.tint, float32(tint.R)/255, float32(tint.G)/255, float32(tint.B)/255, tintAlpha).
+		Float(lg.rimPeak, rimPeak).
+		Float(lg.rimAmbient, rimAmbient).
+		Float(lg.rimWidth, rimWidth).
+		Float(lg.sheen, sheen).
+		Float(lg.caustic, caustic).
+		Float(lg.edgeDark, edgeDark).
+		Vec2(lg.light, lightX, lightY)
+	lg.shader.Draw(p, box, shader.Options{
 		BackdropBlur: blur,
 		Radius:       rad,
-		Uniforms: map[string]any{
-			"Radius":     rad,
-			"Bezel":      bezel,
-			"Refraction": refraction,
-			"Dispersion": dispersion,
-			"Saturation": sat,
-			"Veil":       veil,
-			"Tint":       []float32{float32(tint.R) / 255, float32(tint.G) / 255, float32(tint.B) / 255, tintAlpha},
-			"RimPeak":    rimPeak,
-			"RimAmbient": rimAmbient,
-			"RimWidth":   rimWidth,
-			"Sheen":      sheen,
-			"Caustic":    caustic,
-			"EdgeDark":   edgeDark,
-			"Light":      []float32{float32(math.Cos(lightAngle)), float32(math.Sin(lightAngle))},
-		},
+		Values:       vals,
 	})
+	lg.pool.Put(vals)
 }
 
 func paintLiquidOpaque(p *ui.Painter, box ui.Rect, radii [4]float32, g liquidGlass) {
@@ -232,6 +290,8 @@ func paintLiquidOpaque(p *ui.Painter, box ui.Rect, radii [4]float32, g liquidGla
 	c := t.Surface
 	if g.Kind == glassClear {
 		c = t.Background
+	} else if g.Kind == glassSheet && g.OnDark {
+		c = ui.Hex("#252528")
 	}
 	if g.Tint.A > 0 {
 		c = c.Mix(g.Tint, float32(g.Tint.A)/255*0.88)
@@ -271,25 +331,18 @@ func (e phoneTopEdge) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32
 		p.FillRadii(box, radii, bg)
 		return
 	}
-	glass.Blur{
-		Radius: 11,
-		Mask: &ui.LinearGradient{
-			From:  ui.RGB(0, 0, 0),
-			To:    ui.Transparent,
-			Angle: 180,
-			Start: 0.48,
-			End:   1,
-		},
-	}.PaintMaterial(p, box, radii)
-	p.FillGradient(box, ui.LinearGradient{
-		Angle: 180,
-		Stops: []ui.GradientStop{
-			{Color: bg.Alpha(0.84), At: 0},
-			{Color: bg.Alpha(0.62), At: 0.55},
-			{Color: bg.Alpha(0.20), At: 0.82},
-			{Color: bg.Alpha(0), At: 1},
-		},
-	}, 0)
+	// Single-pass progressive frosted top edge: samples one downsampled blurred
+	// backdrop and feathers both the blur and background veil smoothly to zero,
+	// avoiding the 6 stacked backdrop passes (24 render passes) of multi-level
+	// progressive glass.Blur.
+	te := topEdgeBundle()
+	vals := te.pool.Get().(*shader.Values)
+	vals.Color(te.bg, bg)
+	te.shader.Draw(p, box, shader.Options{
+		BackdropBlur: 11,
+		Values:       vals,
+	})
+	te.pool.Put(vals)
 }
 
 // paintPillHighlight paints a subtle directional top-specular edge on an
@@ -422,6 +475,99 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
-var liquidGlassShader = sync.OnceValue(func() *shader.Shader {
-	return shader.MustCompile(liquidGlassSource)
+type liquidGlassCache struct {
+	shader     *shader.Shader
+	radius     shader.Uniform
+	bezel      shader.Uniform
+	refraction shader.Uniform
+	dispersion shader.Uniform
+	saturation shader.Uniform
+	veil       shader.Uniform
+	tint       shader.Uniform
+	rimPeak    shader.Uniform
+	rimAmbient shader.Uniform
+	rimWidth   shader.Uniform
+	sheen      shader.Uniform
+	caustic    shader.Uniform
+	edgeDark   shader.Uniform
+	light      shader.Uniform
+	pool       sync.Pool
+}
+
+var liquidGlassBundle = sync.OnceValue(func() *liquidGlassCache {
+	s := shader.MustCompile(liquidGlassSource)
+	c := &liquidGlassCache{
+		shader:     s,
+		radius:     s.Uniform("Radius"),
+		bezel:      s.Uniform("Bezel"),
+		refraction: s.Uniform("Refraction"),
+		dispersion: s.Uniform("Dispersion"),
+		saturation: s.Uniform("Saturation"),
+		veil:       s.Uniform("Veil"),
+		tint:       s.Uniform("Tint"),
+		rimPeak:    s.Uniform("RimPeak"),
+		rimAmbient: s.Uniform("RimAmbient"),
+		rimWidth:   s.Uniform("RimWidth"),
+		sheen:      s.Uniform("Sheen"),
+		caustic:    s.Uniform("Caustic"),
+		edgeDark:   s.Uniform("EdgeDark"),
+		light:      s.Uniform("Light"),
+	}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
 })
+
+func liquidGlassShader() *shader.Shader {
+	return liquidGlassBundle().shader
+}
+
+const topEdgeSource = `package main
+
+var Bg vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	y := clamp(pos.y/max(size.y, 1.0), 0.0, 1.0)
+	blurA := smoothstep(1.0, 0.44, y)
+	var veilA float
+	if y < 0.55 {
+		veilA = mix(0.84, 0.62, y/0.55)
+	} else if y < 0.82 {
+		veilA = mix(0.62, 0.20, (y-0.55)/0.27)
+	} else {
+		veilA = mix(0.20, 0.0, (y-0.82)/0.18)
+	}
+	if blurA <= 0.001 && veilA <= 0.001 {
+		return vec4(0.0)
+	}
+	c := backdropSample(pos).rgb
+	outRGB := c*(blurA*(1.0-veilA)) + Bg.rgb*veilA
+	outA := veilA + blurA*(1.0-veilA)
+	return vec4(outRGB, outA)
+}
+`
+
+type topEdgeCache struct {
+	shader *shader.Shader
+	bg     shader.Uniform
+	pool   sync.Pool
+}
+
+var topEdgeBundle = sync.OnceValue(func() *topEdgeCache {
+	s := shader.MustCompile(topEdgeSource)
+	c := &topEdgeCache{
+		shader: s,
+		bg:     s.Uniform("Bg"),
+	}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
+})
+
+// prewarmShaders triggers shader IR compilation and Metal library/pipeline
+// precompilation off the UI thread so the first glass or Now Playing frame
+// never stalls waiting for the Metal shader compiler.
+func prewarmShaders() {
+	_ = liquidGlassBundle()
+	_ = topEdgeBundle()
+	_ = livingBundle()
+}

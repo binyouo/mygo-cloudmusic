@@ -181,32 +181,40 @@ func (a *app) loadThread(uid int64, older bool) {
 				t.page.err = "消息加载失败"
 				return
 			}
-			// The history answers newest first; the list reads oldest
-			// first. Rows carrying nothing — NetEase's markers rather
-			// than messages — leave no bubble.
-			merged := make([]netease.ChatMessage, 0, len(t.msgs)+len(msgs))
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgShown(&msgs[i]) {
-					merged = append(merged, msgs[i])
-				}
-			}
-			if t.peer.UserID == 0 && len(msgs) > 0 {
-				t.peer = msgs[0].From
-				if msgs[0].FromMe {
-					t.peer = msgs[0].To
-				}
-			}
-			if older {
-				t.msgs = append(merged, t.msgs...)
-			} else {
-				t.msgs = merged
-			}
-			t.page.loaded, t.page.more = true, more
-			if a.route.page == pageMessages && a.route.id == uid {
-				a.markThreadRead(uid)
-			}
+			a.applyThreadHistory(t, uid, msgs, older, more)
 		})
 	}()
+}
+
+// applyThreadHistory merges a fetched history page into t, scrolling straight
+// to the newest messages on initial load so FollowAnimation does not slide the
+// whole history down from the top.
+func (a *app) applyThreadHistory(t *msgThread, uid int64, msgs []netease.ChatMessage, older, more bool) {
+	// The history answers newest first; the list reads oldest first. Rows
+	// carrying nothing — NetEase's markers rather than messages — leave no
+	// bubble.
+	merged := make([]netease.ChatMessage, 0, len(t.msgs)+len(msgs))
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgShown(&msgs[i]) {
+			merged = append(merged, msgs[i])
+		}
+	}
+	if t.peer.UserID == 0 && len(msgs) > 0 {
+		t.peer = msgs[0].From
+		if msgs[0].FromMe {
+			t.peer = msgs[0].To
+		}
+	}
+	if older {
+		t.msgs = append(merged, t.msgs...)
+	} else {
+		t.msgs = merged
+		t.list.ScrollToEnd()
+	}
+	t.page.loaded, t.page.more = true, more
+	if a.route.page == pageMessages && a.route.id == uid {
+		a.markThreadRead(uid)
+	}
 }
 
 // pollThread picks up messages that arrived while the thread is open.
@@ -376,9 +384,19 @@ func unreadConversationPages(self int64) ([]netease.Conversation, error) {
 	}
 }
 
-// readAllMessages marks every unread private conversation read. NetEase has
-// no separate read endpoint: opening a thread's history is what clears the
-// server's count, so the cleanup reads each unread thread, one after another.
+// noticePageResult is one notification category fetched during a 全部已读 pass.
+type noticePageResult struct {
+	section messageSection
+	items   []netease.Notification
+	last    int64
+	hasMore bool
+	err     error
+}
+
+// readAllMessages marks every unread message in the message center read:
+// private conversations, comments, @mentions and system notices. NetEase has
+// no separate read endpoint, so opening each unread conversation's history and
+// each notification category's latest page is what clears the server's counts.
 func (a *app) readAllMessages() {
 	if a.profile == nil || a.msgCleaning {
 		return
@@ -404,15 +422,36 @@ func (a *app) readAllMessages() {
 				read = append(read, cv.Peer.UserID)
 			}
 		}
+		// Reading each notification category's first page clears its
+		// server-side unread count and refreshes its rows locally.
+		sections := []messageSection{messageComments, messageMentions, messageNotices}
+		notices := make([]noticePageResult, 0, len(sections))
+		for _, sec := range sections {
+			var res noticePageResult
+			res.section = sec
+			switch sec {
+			case messageComments:
+				res.items, res.last, res.hasMore, res.err = commentNotifications(self, msgPageSize, -1)
+			case messageMentions:
+				res.items, res.hasMore, res.err = mentionNotifications(msgPageSize, 0)
+			case messageNotices:
+				res.items, res.last, res.hasMore, res.err = systemNotifications(msgPageSize, -1)
+			}
+			if res.err != nil {
+				failed++
+			}
+			notices = append(notices, res)
+		}
 		a.post(func() {
 			if revision != a.accountRevision {
 				a.msgCleaning = false
 				return
 			}
 			a.msgCleanupTimes = readTimes
-			a.finishReadAllMessages(read, failed)
+			readNotices := a.applyReadAllNotices(notices)
+			a.finishReadAll(read, readNotices, failed)
 			if listErr != nil {
-				a.toast = "私信清理失败，请稍后再试"
+				a.toast = "消息清理失败，请稍后再试"
 			}
 			a.loadConversations(false)
 			a.loadMessageCounts()
@@ -420,10 +459,62 @@ func (a *app) readAllMessages() {
 	}()
 }
 
+// applyReadAllNotices updates every notification category that 全部已读 fetched
+// and marks its rows read locally, returning how many categories actually had
+// unread items cleared.
+func (a *app) applyReadAllNotices(results []noticePageResult) int {
+	cleared := 0
+	for _, res := range results {
+		if res.err != nil {
+			continue
+		}
+		hadUnread := a.noticeUnread(res.section) > 0
+		switch res.section {
+		case messageComments:
+			if a.countsLoaded && a.msgCounts.Comments > 0 {
+				hadUnread = true
+			}
+			a.msgCounts.Comments = 0
+		case messageMentions:
+			if a.countsLoaded && a.msgCounts.Mentions > 0 {
+				hadUnread = true
+			}
+			a.msgCounts.Mentions = 0
+		case messageNotices:
+			if a.countsLoaded && a.msgCounts.Notices > 0 {
+				hadUnread = true
+			}
+			a.msgCounts.Notices = 0
+		}
+		st := a.noticeStateFor(res.section)
+		st.items = append([]netease.Notification(nil), res.items...)
+		st.page.loaded = true
+		st.page.more = res.hasMore && len(res.items) > 0
+		st.page.err = ""
+		if res.last != 0 {
+			st.before = res.last
+		} else if len(st.items) > 0 {
+			st.before = st.items[len(st.items)-1].Time
+		}
+		if a.noticeUnread(res.section) > 0 {
+			hadUnread = true
+		}
+		a.markNoticesRead(res.section)
+		if hadUnread {
+			cleared++
+		}
+	}
+	return cleared
+}
+
 // finishReadAllMessages applies the conversations a cleanup read. failed
 // is how many it could not read, so the listener knows some red dots may
 // remain without turning the toast into a count of messages.
 func (a *app) finishReadAllMessages(read []int64, failed int) {
+	a.finishReadAll(read, 0, failed)
+}
+
+func (a *app) finishReadAll(read []int64, readNotices, failed int) {
 	a.msgCleaning = false
 	for _, uid := range read {
 		if newest := a.msgCleanupTimes[uid]; newest != 0 {
@@ -437,11 +528,11 @@ func (a *app) finishReadAllMessages(read []int64, failed int) {
 	a.msgCleanupTimes = nil
 	switch {
 	case failed > 0:
-		a.toast = "部分私信暂时无法标为已读"
-	case len(read) > 0:
-		a.toast = "私信已全部标为已读"
+		a.toast = "部分消息暂时无法标为已读"
+	case len(read) > 0 || readNotices > 0:
+		a.toast = "消息已全部标为已读"
 	default:
-		a.toast = "没有未读私信"
+		a.toast = "没有未读消息"
 	}
 }
 

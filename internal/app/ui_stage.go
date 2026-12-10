@@ -50,6 +50,72 @@ func easeOutCubic(t float32) float32 {
 	return 1 - (1-t)*(1-t)*(1-t)
 }
 
+// stageCache keeps the song's detected language and the active line's
+// pre-measured word/row layouts so 120 Hz stage frames never re-scan the
+// song or re-measure every word.
+type stageCache struct {
+	langFirst *lyrics.Line
+	langCount int
+	lang      string
+
+	shapesKey struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		f     float32
+		lang  string
+	}
+	shapes []wordShape
+
+	partitaKey struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		f, h  float32
+	}
+	partitaRows   []partitaRow
+	partitaShapes [][]wordShape
+
+	tiltKey struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		w     float32
+	}
+	tiltParts []tiltPart
+	tiltSize  float32
+}
+
+func (a *app) lyricsLang(lines []lyrics.Line) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	sc := &a.stageCache
+	if sc.langFirst != &lines[0] || sc.langCount != len(lines) {
+		sc.langFirst, sc.langCount, sc.lang = &lines[0], len(lines), lyrics.Lang(lines)
+	}
+	return sc.lang
+}
+
+func (a *app) cachedStageShapes(c *ui.Context, l *lyrics.Line, f float32, lang string) []wordShape {
+	if len(l.Words) == 0 {
+		return nil
+	}
+	sc := &a.stageCache
+	key := struct {
+		at    time.Duration
+		words *lyrics.Word
+		n     int
+		f     float32
+		lang  string
+	}{l.At, &l.Words[0], len(l.Words), f, lang}
+	if sc.shapesKey != key {
+		sc.shapesKey = key
+		sc.shapes = stageShapes(c, l, f, lang)
+	}
+	return sc.shapes
+}
+
 // stageShapes lays out the words of a line at font size f.
 func stageShapes(c *ui.Context, l *lyrics.Line, f float32, lang string) []wordShape {
 	seed := float64(l.At / time.Millisecond)
@@ -133,7 +199,7 @@ func (a *app) stageIn(c *ui.Context, tr *netease.Track, accent ui.Color, w, h fl
 
 	// Japanese lyrics are drawn in a Japanese font, kanji and kana alike;
 	// their translations in the app's language.
-	lang := lyrics.Lang(lines)
+	lang := a.lyricsLang(lines)
 	box.Children(func() {
 		defer a.stageQuiet(c, dim, f, w)
 		quietUnder(ui.Box(c.Key("sung")).Lang(lang).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough(), dim).Children(func() {
@@ -141,7 +207,7 @@ func (a *app) stageIn(c *ui.Context, tr *netease.Track, accent ui.Color, w, h fl
 			if cur > 0 {
 				gone := float32((pos - lines[cur].At).Seconds()) / 0.4
 				if gone < 1 {
-					a.stageLine(c, &lines[cur-1], pos, f, w, h, 1-easeOutCubic(gone), accent)
+					a.stageLine(c, &lines[cur-1], pos, f, w, h, 1-easeOutCubic(gone), accent, lang)
 				}
 			}
 			switch {
@@ -151,7 +217,7 @@ func (a *app) stageIn(c *ui.Context, tr *netease.Track, accent ui.Color, w, h fl
 				// A long break before the next line.
 				a.interlude(c, pos, lines[cur].End, lines[cur+1].At)
 			default:
-				a.stageLine(c, &lines[cur], pos, f, w, h, 1, accent)
+				a.stageLine(c, &lines[cur], pos, f, w, h, 1, accent, lang)
 			}
 
 			// The translation, and the line coming next, along the foot.
@@ -203,21 +269,20 @@ func stageNextFrame(c *ui.Context, lines []lyrics.Line, cur int, pos, lead time.
 
 // stageLine shows the words of l as they are at pos, the whole line at
 // opacity fade.
-func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, h, fade float32, accent ui.Color) {
+func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, h, fade float32, accent ui.Color, lang string) {
 	switch a.settings.StageStyle {
 	case "partita":
 		a.partitaLine(c, l, pos, f, h, fade, accent)
 		return
 	case "tilt":
-		tiltLine(c, l, pos, w, fade, accent, a.settings.StageSparks)
+		a.tiltLine(c, l, pos, w, fade, accent, a.settings.StageSparks)
 		return
 	}
 	seed := float64(l.At / time.Millisecond)
-	lines, _ := a.pl.Lyrics()
-	shapes := stageShapes(c, l, f, lyrics.Lang(lines))
+	shapes := a.cachedStageShapes(c, l, f, lang)
 	// Where the line sits: to one side or the middle, a little up or down.
-	justify := []ui.Align{ui.Start, ui.Center, ui.End}[int(seed)%3]
-	lift := []float32{-0.14, 0, 0.12}[int(seed*2)%3] * h
+	justify := [3]ui.Align{ui.Start, ui.Center, ui.End}[int(seed)%3]
+	lift := [3]float32{-0.14, 0, 0.12}[int(seed*2)%3] * h
 
 	ui.Row(c.Key(l.At)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(0, w*0.1).
 		Wrap().Justify(justify).AlignContent(ui.Center).AlignItems(ui.Center).Translate(0, lift).
@@ -268,12 +333,19 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 	box.Children(func() {
 		text := ui.Text(c.Key("body"), word.Text).FontSize(f).FontWeight(800).NoWrap().TextColor(color)
 		if blur > 0.3 {
-			text.Blur(blur)
+			// Quantize entrance blur to a few levels so the 200 ms fade-in
+			// does not create a dozen distinct blur layers per word.
+			qb := float32(math.Round(float64(blur)/2.5) * 2.5)
+			if qb > 0 {
+				text.Blur(qb).Cache()
+			}
 		}
 		if glow > 0.01 {
-			// The glow: the word again, in light, blurred around it.
-			ui.Text(c.Key("glow"), word.Text).Absolute().Top(0).Left(0).FontSize(f).FontWeight(800).NoWrap().
-				TextColor(accent.Alpha(0.85 * glow)).Blur(f * 0.2).PassThrough()
+			// Cache the blurred glow once per word and fade its wrapper on the GPU.
+			ui.Box(c.Key("glow")).Absolute().Top(0).Left(0).Opacity(0.85 * glow).PassThrough().Children(func() {
+				ui.Text(c.Key("glow-ink"), word.Text).FontSize(f).FontWeight(800).NoWrap().
+					TextColor(accent).Blur(f * 0.2).Cache()
+			})
 		}
 	})
 	if a.settings.StageSparks {

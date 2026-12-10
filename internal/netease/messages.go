@@ -38,6 +38,7 @@ type ChatMessage struct {
 type MessageContent struct {
 	Text       string // the message's own words
 	Title      string // a card's caption: 新专辑, 新歌, 歌单 and the like
+	Name       string // the shared song, album, playlist, artist, mv or program's name
 	Sub        string // a card's second line, often its artist
 	Pic        string // a card's cover
 	AlbumID    int64  // the page a card opens, if it has one
@@ -63,9 +64,14 @@ type msgJSON struct {
 	Link  string `json:"promotionUrl"`
 	Song  *struct {
 		legacyTrack
-		PicURL string `json:"picUrl"`
+		Ar     []Artist `json:"ar"`
+		Al     Album    `json:"al"`
+		PicURL string   `json:"picUrl"`
 	} `json:"song"`
-	Album    *AlbumProfile  `json:"album"`
+	Album *struct {
+		AlbumProfile
+		Artist Artist `json:"artist"`
+	} `json:"album"`
 	Playlist *Playlist      `json:"playlist"`
 	Artist   *ArtistProfile `json:"artist"`
 	MV       *struct {
@@ -126,6 +132,7 @@ func decodeMap(m map[string]any, depth int) MessageContent {
 	c := MessageContent{
 		Text:  msgStr(m, "msg", "text"),
 		Title: msgStr(m, "title"),
+		Name:  msgStr(m, "name"),
 		Sub:   msgStr(m, "subTitle", "sub", "subtitle"),
 		Link:  msgStr(m, "promotionUrl", "url", "webUrl", "linkUrl"),
 		Pic:   msgStr(m, "picUrl", "pic", "coverPic", "coverUrl"),
@@ -148,10 +155,21 @@ func decodeMap(m map[string]any, depth int) MessageContent {
 	switch {
 	case j.Song != nil && j.Song.ID > 0:
 		t := j.Song.track()
+		if len(t.Artists) == 0 {
+			t.Artists = j.Song.Ar
+		}
+		if t.Album.ID == 0 && j.Song.Al.ID != 0 {
+			t.Album = j.Song.Al
+		}
+		if t.Album.PicURL == "" {
+			t.Album.PicURL = j.Song.Al.PicURL
+		}
 		c.SongID, c.SongName = t.ID, t.Name
-		c.Pic = t.Album.PicURL
-		if j.Song.PicURL != "" {
-			c.Pic = j.Song.PicURL
+		if t.Name != "" {
+			c.Name = t.Name
+		}
+		if pic := firstNonEmpty(j.Song.PicURL, t.Album.PicURL); pic != "" {
+			c.Pic = pic
 		}
 		if c.Sub == "" {
 			c.Sub = t.ArtistNames()
@@ -161,17 +179,30 @@ func decodeMap(m map[string]any, depth int) MessageContent {
 		}
 	case j.Album != nil && j.Album.ID > 0:
 		c.AlbumID = j.Album.ID
-		c.Pic = j.Album.PicURL
+		if j.Album.Name != "" {
+			c.Name = j.Album.Name
+		}
+		if j.Album.PicURL != "" {
+			c.Pic = j.Album.PicURL
+		}
 		if c.Sub == "" {
 			c.Sub = j.Album.ArtistNames()
+			if c.Sub == "" {
+				c.Sub = j.Album.Artist.Name
+			}
 		}
 		if c.Title == "" {
 			c.Title = "专辑"
 		}
 	case j.Playlist != nil && j.Playlist.ID > 0:
 		c.PlaylistID = j.Playlist.ID
-		c.Pic = j.Playlist.Cover()
-		if c.Sub == "" {
+		if j.Playlist.Name != "" {
+			c.Name = j.Playlist.Name
+		}
+		if cover := j.Playlist.Cover(); cover != "" {
+			c.Pic = cover
+		}
+		if c.Sub == "" && j.Playlist.Creator.Nickname != "" {
 			c.Sub = "by " + j.Playlist.Creator.Nickname
 		}
 		if c.Title == "" {
@@ -179,19 +210,34 @@ func decodeMap(m map[string]any, depth int) MessageContent {
 		}
 	case j.Artist != nil && j.Artist.ID > 0:
 		c.ArtistID = j.Artist.ID
-		c.Pic = j.Artist.Avatar
+		if j.Artist.Name != "" {
+			c.Name = j.Artist.Name
+		}
+		if j.Artist.Avatar != "" {
+			c.Pic = j.Artist.Avatar
+		}
 		if c.Title == "" {
 			c.Title = "歌手"
 		}
 	case j.MV != nil && j.MV.ID > 0:
 		c.MVID = j.MV.ID
-		c.Pic = j.MV.ImgURL
+		if j.MV.Name != "" {
+			c.Name = j.MV.Name
+		}
+		if j.MV.ImgURL != "" {
+			c.Pic = j.MV.ImgURL
+		}
 		if c.Title == "" {
 			c.Title = "MV"
 		}
 	case j.Program != nil && j.Program.ID > 0:
 		c.ProgramID, c.RadioID = j.Program.ID, j.Program.Radio.ID
-		c.Pic = j.Program.CoverURL
+		if j.Program.Name != "" {
+			c.Name = j.Program.Name
+		}
+		if j.Program.CoverURL != "" {
+			c.Pic = j.Program.CoverURL
+		}
 		if c.Sub == "" {
 			c.Sub = j.Program.Radio.Name
 		}
@@ -211,6 +257,9 @@ func decodeMap(m map[string]any, depth int) MessageContent {
 
 // merge fills what this content lacks from a nested card's fields.
 func (c *MessageContent) merge(inner MessageContent) {
+	if c.Name == "" {
+		c.Name = inner.Name
+	}
 	if c.Sub == "" {
 		c.Sub = inner.Sub
 	}

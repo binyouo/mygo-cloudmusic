@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"netease-music-mygo/internal/netease"
@@ -188,8 +189,70 @@ type songFilter struct {
 	indices []int
 }
 
+func writeLower(b *strings.Builder, s string) {
+	// Fast scan: ASCII lowercase + CJK characters (U+3000..U+9FFF) never change
+	// under ToLower, so almost all Chinese track names copy in one memcpy.
+	clean := true
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < 0x80 {
+			if c >= 'A' && c <= 'Z' {
+				clean = false
+				break
+			}
+			i++
+			continue
+		}
+		// 3-byte UTF-8 for U+3000..U+9FFF starts with 0xE3..0xE9.
+		if c >= 0xE3 && c <= 0xE9 && i+2 < len(s) {
+			i += 3
+			continue
+		}
+		clean = false
+		break
+	}
+	if clean {
+		b.WriteString(s)
+		return
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteByte(byte(r + ('a' - 'A')))
+		case r < 0x80:
+			b.WriteByte(byte(r))
+		case r >= 0x3000 && r <= 0x9FFF:
+			b.WriteRune(r)
+		default:
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+}
+
+func appendSongSearchText(b *strings.Builder, t *netease.Track) {
+	writeLower(b, t.Name)
+	b.WriteByte('\n')
+	for i, ar := range t.Artists {
+		if i > 0 {
+			b.WriteString(" / ")
+		}
+		writeLower(b, ar.Name)
+	}
+	b.WriteByte('\n')
+	writeLower(b, t.Album.Name)
+	b.WriteByte('\n')
+	for i, al := range t.Alias {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		writeLower(b, al)
+	}
+}
+
 func songSearchText(t *netease.Track) string {
-	return strings.ToLower(strings.Join([]string{t.Name, t.ArtistNames(), t.Album.Name, strings.Join(t.Alias, " ")}, "\n"))
+	var b strings.Builder
+	appendSongSearchText(&b, t)
+	return b.String()
 }
 
 func (f *songFilter) rows(p *netease.Playlist) []int {
@@ -201,8 +264,38 @@ func (f *songFilter) rows(p *netease.Playlist) []int {
 		f.matched, f.count, f.indices = q, len(p.Tracks), nil
 		return nil
 	}
-	for i := len(f.text); i < len(p.Tracks); i++ {
-		f.text = append(f.text, songSearchText(&p.Tracks[i]))
+	if start := len(f.text); start < len(p.Tracks) {
+		add := len(p.Tracks) - start
+		if cap(f.text) < len(p.Tracks) {
+			next := make([]string, start, len(p.Tracks))
+			copy(next, f.text)
+			f.text = next
+		}
+		// Pack all newly indexed tracks into one backing string so 10k tracks
+		// take 1 string allocation instead of 10,000.
+		var totalBytes int
+		for i := start; i < len(p.Tracks); i++ {
+			t := &p.Tracks[i]
+			totalBytes += len(t.Name) + len(t.Album.Name) + 3
+			for _, ar := range t.Artists {
+				totalBytes += len(ar.Name) + 3
+			}
+			for _, al := range t.Alias {
+				totalBytes += len(al) + 1
+			}
+		}
+		var b strings.Builder
+		b.Grow(totalBytes)
+		spans := make([][2]int, add)
+		for i := range add {
+			from := b.Len()
+			appendSongSearchText(&b, &p.Tracks[start+i])
+			spans[i] = [2]int{from, b.Len()}
+		}
+		packed := b.String()
+		for _, sp := range spans {
+			f.text = append(f.text, packed[sp[0]:sp[1]])
+		}
 	}
 	if f.matched == q && f.count == len(p.Tracks) {
 		return f.indices

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/phonechrome"
 	"netease-music-mygo/internal/player"
 )
 
@@ -53,12 +54,22 @@ type route struct {
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
 	win     *mygo.Window
+	npWin   *mygo.Window // iOS secondary surface hosting full-screen Now Playing above native Liquid Glass chrome
 	notch   *notch
 	tray    *mygo.Tray // the icon in the menu bar or notification area, while it shows
 	art     *artCache
 	pl      *player.Player
 	pal     palette
 	menuBar *menuBar
+
+	chrome             *phonechrome.Controller
+	chromeActive       bool
+	chromeScroll       phonechrome.ScrollMinimizer
+	chromeMorphing     bool
+	chromeScrubberTopY float32
+	chromeCoverKey     string
+	chromeCoverTrackID int64
+	chromeMenuActions  map[string]func()
 
 	phone                 bool
 	phoneTab              pageKind
@@ -84,6 +95,50 @@ type app struct {
 	phoneCoverRect        ui.Rect // the big cover's frame, the other end, kept each build
 	phoneTabPillRect      ui.Rect // the dock tab bar's active selection capsule in bar-local DIPs
 	phoneSegPillRect      ui.Rect // the active segmented selection capsule in track-local DIPs
+	phoneMiniTitleRect    ui.Rect // the mini player's single-line title rect in window DIPs
+	phoneMiniPlayRect     ui.Rect // the mini player's primary play/pause button rect in window DIPs
+	phoneFullTitleRect    ui.Rect // the full player's single-line title rect in window DIPs
+	phoneFullTitleSz      float32 // the full player's title font size (26, 22, or 17)
+	phoneFullPlayRect     ui.Rect // the full player's primary play/pause button rect in window DIPs
+	phoneDragBox          ui.Rect // the last 1:1 dragged player card rect when handing off to close or snap back
+	phoneDragRadius       float32 // corner radius of phoneDragBox at handoff
+	phoneDragStartK       float32 // morph progress at drag release for zero-jump handoff
+	phoneSurfaceAlpha     float32 // the expanding player surface's opacity (1.0 throughout morph)
+	phoneUnderScale       float32 // the covered underlying page's scale (1.0 -> 0.94)
+	phoneUnderDim         float32 // the covered underlying page's dim alpha (0 -> 0.30)
+	phoneDragScale        float32 // the 1:1 dragged player card's scale (1.0 -> 0.82)
+	phoneBackTitleText    string  // the previous page title displayed inside the [ < 上页标题 ] back capsule
+	phoneNavTitleScale    float32 // the single-node scroll-collapsing large title's current scale
+	phoneNavTitleRect     ui.Rect // the single-node scroll-collapsing large title's current visual rect
+	phoneLargeTitleSlot   ui.Rect // live bounds of phoneLargeTitleSpacer inside the scroll container (includes rubberband overscroll)
+	phoneNavTitleKey      struct {
+		text string
+		size float32
+	}
+	phoneNavTitleDim struct{ w, h float32 }
+	phoneGhostTitle  struct {
+		text   string
+		size   float32
+		layout *ui.TextLayout
+	}
+	phoneCardOrigin       ui.Rect // origin card/trigger bounds for Pattern b card modal expansion
+	phoneCardRadius       float32 // origin card corner radius for Pattern b card modal expansion
+	phoneCardAlpha        float32 // expanding card modal surface opacity (1.0 throughout)
+	phoneCardBodyAlpha    float32 // expanding card modal secondary body opacity (fades in after 50%)
+	phoneCardDragScale    float32 // 1:1 dragged card modal scale (1.0 -> 0.82)
+	phoneMenuAnchor       ui.Rect // triggering control's bounds for Pattern f corner-anchored panels
+	phonePanelOriginU     float32 // corner-anchored panel horizontal transform origin (0..1)
+	phonePanelOriginV     float32 // corner-anchored panel vertical transform origin (0..1)
+	phonePanelAlpha       float32 // corner-anchored panel surface opacity (1.0 throughout)
+	phonePanelFirstAlpha  float32 // first menu item's staggered opacity (0 before 50%, 1 at rest)
+	phonePanelHighlight   ui.Rect // sliding highlight pill rect inside active anchored panel
+	phoneSearchMatched    bool    // whether phoneSearchOrb / searchField bound phoneSearchBarMatch
+	phoneReducedMotion    bool
+	phoneActiveBodyTop    float32
+	activePanel           *phoneAnchoredPanelState
+	phoneAnchoredPanels   map[string]*phoneAnchoredPanelState
+	phoneMatchSeen        map[any]bool
+	phoneNextCoverRoute   route
 	phoneMorph            phoneMorph
 	phoneGhostLive        bool // the cover ghost should show this build
 	phoneCoverThumbnail   bool
@@ -111,9 +166,16 @@ type app struct {
 	phoneIslandScrub      scrubState
 	phoneIslandBars       barState
 	phoneMineTab          int    // the 我的 page's playlist tabs: 0 创建, 1 收藏
+	phoneMineGrid         bool   // whether 我的 displays playlists in a 2-column cover grid
 	phoneUserTab          int    // a user page's tabs: 0 歌单, then podcasts and artists
 	phoneDesc             string // a detail page's description, open in a sheet while set
+	phoneDescTitle        string // title of the detail page whose description card is open
 	phoneSheetDrags       map[string]*phoneSheetDrag
+	phoneCardModals       map[string]*phoneCardModalState
+	phonePhotoGallery     *phonePhotoGalleryState
+	phonePhotoReturnRect  ui.Rect
+	phonePhotoDragScale   float32
+	phoneGridRects        map[any]ui.Rect
 	phoneQueueGrid        bool
 	phoneSuspended        bool
 	phoneWall             ui.ListState
@@ -128,6 +190,12 @@ type app struct {
 	phoneSearchPopupQuery string     // the query the popup last opened for; new text reopens it
 	phonePlaylistSearch   bool
 	phonePlaylistEditing  bool
+	phoneScreenSafe       [4]float32 // cached resting hardware safeArea [top, right, bottom, left]
+	phoneScreenW          float32
+	phoneScreenH          float32
+	chromeLikeRect        ui.Rect
+	chromeMoreRect        ui.Rect
+	chromeActionsRect     ui.Rect
 
 	route   route
 	history []route
@@ -183,6 +251,7 @@ type app struct {
 	// covers them, unbuilt.
 	pageScroll ui.ScrollState
 	navScroll  ui.ScrollState
+	navList    ui.ListState
 	scrolled   route // the page trackList and pageScroll are of
 
 	playlistMore      map[int64]*playlistRemainder
@@ -268,6 +337,7 @@ type app struct {
 	npVisual              nowPlayingVisual
 	npCoverState          coverState   // the cover of Now Playing, as it is tilted and flicked
 	wallState             wallState    // the wall of the queue's covers, as it is dragged
+	stageCache            stageCache   // cached lyric language and line layouts for Stage and Wall
 	quiet                 quietState   // the quiet parts of the song playing, for its hot comments
 	captions              captionState // the episode playing's captions, and the model that writes them
 	sig                   playerSig
@@ -280,6 +350,7 @@ type app struct {
 	globalKeys      []string
 	shortcutErrors  []string
 	shortcutEdit    shortcutEdit
+	shortcutFns     shortcutCallbacks
 	shortcutHandles [6]ui.Handle
 	wallpaper       wallpaperState
 	localTracks     []netease.Track
@@ -314,6 +385,9 @@ func (a *app) redraw() {
 	a.syncMenuBar()
 	if a.win != nil {
 		a.win.Invalidate()
+	}
+	if a.npWin != nil && (a.nowPlaying || a.chromeMorphing) {
+		a.npWin.Invalidate()
 	}
 	if a.wallpaper.win != nil {
 		a.wallpaper.win.Invalidate()
@@ -409,6 +483,9 @@ func Run() error {
 		moveOldData()
 		a.useUpdater()
 	}
+	if a.phone {
+		go prewarmShaders()
+	}
 	var launchErr error
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
@@ -425,6 +502,15 @@ func Run() error {
 		var syncNativePlayback func()
 		if connectNativePlayback != nil {
 			syncNativePlayback = connectNativePlayback(a.pl, a.nativePlaybackChanged)
+		}
+		if phonechrome.Supported() {
+			prevArtChanged := a.pl.ArtworkChanged
+			a.pl.ArtworkChanged = func(data []byte) {
+				if prevArtChanged != nil {
+					prevArtChanged(data)
+				}
+				a.setChromeLocalArtwork(data)
+			}
 		}
 		a.pl.Quality = func() string { return a.settings.Quality }
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
@@ -486,6 +572,17 @@ func Run() error {
 			}
 		}
 		a.win = mygo.NewWindow(window)
+		if a.phone && phonechrome.Supported() {
+			a.npWin = mygo.NewWindow(mygo.WindowOptions{
+				Title:           mygo.App.Name(),
+				Width:           390,
+				Height:          804,
+				Hidden:          true,
+				BackgroundColor: "#141416",
+				Content:         ui.View(a.phoneNowPlayingWindowView),
+			})
+			a.initPhoneChrome()
+		}
 		a.loadLocalLibrary()
 		a.boot()
 		a.watchMessages()

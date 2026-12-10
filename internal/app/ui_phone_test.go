@@ -2267,7 +2267,7 @@ func TestPhoneHomeSearchCapsuleStartsEditing(t *testing.T) {
 	}
 }
 
-// The 我的 tabs swap the created and the saved lists, and + only offers a new playlist on 创建.
+// The 我的 tabs swap the created and the saved lists while keeping + fixed in place.
 func TestPhoneMineTabsSwitchLists(t *testing.T) {
 	a := editTestApp()
 	a.phone = true
@@ -2285,8 +2285,8 @@ func TestPhoneMineTabsSwitchLists(t *testing.T) {
 	if a.phoneMineTab != 1 {
 		t.Fatal("the tab did not switch to 收藏")
 	}
-	if _, found := tt.Find("新建歌单"); found {
-		t.Fatal("the 收藏 tab kept the new playlist button")
+	if _, found := tt.Find("新建歌单"); !found {
+		t.Fatal("the 收藏 tab hid the new playlist button")
 	}
 	if _, found := tt.Find("飙升榜"); !found {
 		t.Fatal("the 收藏 tab did not list the saved playlist")

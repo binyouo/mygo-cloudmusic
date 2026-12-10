@@ -226,7 +226,22 @@ func (b *Backend) handleAll() bool {
 			break
 		}
 		e := b.events[0]
-		b.events = b.events[1:]
+		n := 1
+		if e.done == nil {
+			if id, ptr, kind, ok := touchMovePrefix(e.msg); ok {
+				for n < len(b.events) && b.events[n].done == nil {
+					nid, nptr, nkind, nok := touchMovePrefix(b.events[n].msg)
+					if !nok || nid != id || nptr != ptr || !bytes.Equal(nkind, kind) {
+						break
+					}
+					e = b.events[n]
+					n++
+				}
+			}
+		}
+		rem := copy(b.events, b.events[n:])
+		clear(b.events[rem:])
+		b.events = b.events[:rem]
 		b.mu.Unlock()
 		reply := b.handle(e.msg)
 		if e.done != nil {
@@ -301,6 +316,18 @@ func deliver(msg []byte, onUI bool) []byte {
 	}
 	if !wire.EventWaits(op) {
 		b.mu.Lock()
+		if op == wire.EventTouch && len(b.events) > 0 {
+			if id, ptr, kind, ok := touchMovePrefix(msg); ok {
+				last := &b.events[len(b.events)-1]
+				if last.done == nil {
+					if lid, lptr, lkind, lok := touchMovePrefix(last.msg); lok && lid == id && lptr == ptr && bytes.Equal(lkind, kind) {
+						last.msg = msg
+						b.mu.Unlock()
+						return nil
+					}
+				}
+			}
+		}
 		b.events = append(b.events, event{msg: msg})
 		b.mu.Unlock()
 		b.wakeLoop()
@@ -445,4 +472,36 @@ func rgba(c platform.Color) int {
 
 func colorOf(v int) platform.Color {
 	return platform.Color{R: uint8(v >> 24), G: uint8(v >> 16), B: uint8(v >> 8), A: uint8(v)}
+}
+
+// wireRaw reads a length-prefixed slice aliasing r.Buf without allocating.
+func wireRaw(r *wire.Reader) []byte {
+	n := r.Uvarint()
+	if r.Err != nil || uint64(len(r.Buf)) < n {
+		r.Buf = nil
+		return nil
+	}
+	b := r.Buf[:n]
+	r.Buf = r.Buf[n:]
+	return b
+}
+
+// touchMovePrefix reports whether msg is a touch-move event and returns the
+// moving pointer's window ID, pointer ID, and kind bytes.
+func touchMovePrefix(msg []byte) (id, pointer int, kind []byte, ok bool) {
+	r := wire.Reader{Buf: msg}
+	if r.Uvarint() != wire.EventTouch {
+		return 0, 0, nil, false
+	}
+	id = r.Int()
+	pointer = r.Int()
+	phase := wireRaw(&r)
+	if r.Err != nil || string(phase) != "move" {
+		return 0, 0, nil, false
+	}
+	kind = wireRaw(&r)
+	if r.Err != nil || len(kind) == 0 {
+		return 0, 0, nil, false
+	}
+	return id, pointer, kind, true
 }

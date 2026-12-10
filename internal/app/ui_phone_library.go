@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -52,8 +53,14 @@ func (a *app) phoneLibrary(c *ui.Context) {
 	}
 	first := 1
 	body := 0
+	gridMode := a.phoneMineGrid && len(rows) > 0
 	if signedIn {
-		first, body = 2, max(len(rows), 1)
+		first = 2
+		if gridMode {
+			body = 1
+		} else {
+			body = max(len(rows), 1)
+		}
 	}
 	n := first + body + 1
 	ls := a.ls()
@@ -67,10 +74,12 @@ func (a *app) phoneLibrary(c *ui.Context) {
 			return "tabs"
 		case len(rows) == 0:
 			return "none"
+		case gridMode:
+			return "mine-grid-row"
 		}
 		return rows[i-first].ID
 	}
-	topPad := top + 8
+	topPad := top + 4
 	if !a.phoneInlineRoot() {
 		topPad = top + pageGap
 	}
@@ -96,6 +105,14 @@ func (a *app) phoneLibrary(c *ui.Context) {
 			}
 			ui.Column(c).Height(88).Radius(phoneLibraryRadius).Center().Background(a.pal.hover).Children(func() {
 				ui.Text(c, text).FontSize(14).TextColor(a.pal.muted)
+			})
+		case gridMode:
+			keys := make([]any, len(rows))
+			for idx := range rows {
+				keys[idx] = rows[idx].ID
+			}
+			a.phoneReflowGrid(c, "mine-grid", 2, 14, 16, keys, func(idx int) {
+				a.phoneLibraryGridCard(c, rows[idx], a.phoneMineTab == 1)
 			})
 		default:
 			k := i - first
@@ -123,14 +140,22 @@ func (a *app) phoneLibraryHeader(c *ui.Context) {
 		phonePressScale(c, prof, 0.98)
 		prof.Children(func() {
 			if a.profile != nil {
-				a.avatar(c, a.profile.AvatarURL, 48, p.hover)
+				userTarget := route{page: pageUser, id: a.profile.UserID}
+				av := ui.Box(c.Key("prof-av")).Size(48, 48).Radius(24).Shrink(0)
+				a.phoneNavArt(av, userTarget)
+				av.Children(func() {
+					a.avatar(c, a.profile.AvatarURL, 48, p.hover)
+				})
 			} else {
 				ui.Box(c).Size(48, 48).Radius(24).Center().Background(p.hover).Children(func() {
 					ui.Icon(c, iconUser).Size(22, 22).TextColor(p.muted)
 				})
 			}
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, name).FontSize(22).FontWeight(800).LetterSpacing(-0.4).SingleLine()
+				nameTxt := ui.Text(c.Key("prof-name"), name).FontSize(22).FontWeight(800).LetterSpacing(-0.4).SingleLine()
+				if a.profile != nil {
+					a.phoneNavTitle(nameTxt, route{page: pageUser, id: a.profile.UserID})
+				}
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, sub).FontSize(12.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 					ui.Icon(c, iconForward).Size(11, 11).TextColor(p.faint)
@@ -145,7 +170,12 @@ func (a *app) phoneLibraryHeader(c *ui.Context) {
 			a.phoneUserTab = 0
 			a.open(route{page: pageUser, id: a.profile.UserID})
 		}
-		a.phoneGlassButton(c.Key("settings"), iconSettings, "设置", a.openSettings)
+		if a.chromeActive {
+			// Native iOS 26 PhoneGlassTopBarView hosts the floating Liquid Glass settings orb.
+			ui.Box(c.Key("settings-slot")).Size(38, 38).AccessHidden(true)
+		} else {
+			a.phoneGlassButton(c.Key("settings"), iconSettings, "设置", a.openSettings)
+		}
 	})
 }
 
@@ -166,8 +196,8 @@ func (a *app) phoneLibraryAssets(c *ui.Context) {
 		}
 	}
 	tile := func(key string, icon *ui.SVG, title, sub string, run func()) {
-		b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Column().AlignItems(ui.Center).
-			Gap(5).Padding(12, 6, 10, 6).Radius(14).Background(p.hover).FocusRing(false).
+		b := ui.ButtonBase(c.Key(key)).Grow(1).Basis(0).MinWidth(0).MinHeight(90).Column().AlignItems(ui.Center).Justify(ui.Center).
+			Gap(5).Padding(10, 6, 10, 6).Radius(14).Background(p.hover).FocusRing(false).
 			Label(title).OnClick(run)
 		if b.Pressed() {
 			b.Background(p.press)
@@ -190,34 +220,23 @@ func (a *app) phoneLibraryAssets(c *ui.Context) {
 				a.openLogin()
 				return
 			}
-			uid := a.profile.UserID
-			d := a.users[uid]
-			// Select the 关注的歌手 tab on the listener's profile page.
-			tab := 1
-			if d != nil && d.podcastsShown && len(d.podcasts) > 0 {
-				tab = 2
-			}
-			a.phoneUserTab = tab
-			a.open(route{page: pageUser, id: uid})
+			a.phoneUserTab = 2
+			a.open(route{page: pageUser, id: a.profile.UserID})
 		})
 		tile("podcasts", iconPodcast, "订阅播客", podcastSub, func() {
 			if a.profile == nil {
 				a.switchPhoneTab(pagePodcasts)
 				return
 			}
-			uid := a.profile.UserID
-			if d := a.users[uid]; d != nil && d.podcastsShown && len(d.podcasts) > 0 {
-				a.phoneUserTab = 1
-				a.open(route{page: pageUser, id: uid})
-				return
-			}
-			a.switchPhoneTab(pagePodcasts)
+			a.phoneUserTab = 1
+			a.open(route{page: pageUser, id: a.profile.UserID})
 		})
 	})
 }
 
-// phoneLibraryTabs swaps the created and saved playlists with a native
-// full-width segmented control, and offers a + button on 创建歌单.
+// phoneLibraryTabs swaps the created and saved playlists with a zero-lag
+// in-flow Liquid Glass segmented capsule, paired with a List/Grid layout
+// toggle and a + (新建歌单) glass orb.
 func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
 	createdText, savedText := "创建歌单", "收藏歌单"
 	if created > 0 {
@@ -226,12 +245,66 @@ func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int) {
 	if saved > 0 {
 		savedText = fmt.Sprintf("收藏歌单 (%d)", saved)
 	}
-	ui.Row(c.Key("mine-tabs")).Padding(6, 0, 10, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("mine-tabs")).Padding(6, 0, 10, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 		a.phoneSegmented(c.Key("mine-seg"), &a.phoneMineTab, []string{"创建歌单", "收藏歌单"}, createdText, savedText)
-		if a.phoneMineTab == 0 {
-			a.phoneGlassButton(c.Key("new-playlist"), iconPlus, "新建歌单", func() { a.newPlaylist(nil) })
+		layoutIcon, layoutLabel := iconGrid, "切换为封面网格"
+		if a.phoneMineGrid {
+			layoutIcon, layoutLabel = iconList, "切换为列表视图"
 		}
+		a.phoneGlassButton(c.Key("mine-layout"), layoutIcon, layoutLabel, func() {
+			a.phoneMineGrid = !a.phoneMineGrid
+			mygo.Haptics.Selection()
+		})
+		a.phoneGlassButton(c.Key("new-playlist"), iconPlus, "新建歌单", func() {
+			mygo.Haptics.Light()
+			a.newPlaylist(nil)
+		})
 	})
+}
+
+func (a *app) phoneLibraryGridCard(c *ui.Context, pl *netease.Playlist, saved bool) {
+	p := a.pal
+	target := route{page: pagePlaylist, id: pl.ID}
+	winW, _ := c.Size()
+	colW := max(100, (winW-2*a.pagePadding()-14)*0.5)
+	card := ui.ButtonBase(c.Key(pl.ID)).Height(colW + 46).Column().Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(pl.Name)
+	phonePressScale(c, card, 0.97)
+	card.Children(func() {
+		art := ui.Box(c.Key("grid-cov")).Size(colW, colW).Radius(12).Shrink(0)
+		a.phoneNavArt(art, target)
+		art.Children(func() {
+			a.coverFill(c, pl.Cover(), 400, 12)
+			more := ui.ButtonBase(c.Key("grid-more")).Absolute().Top(6).Right(6).Size(32, 32).Radius(16).Center().
+				Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
+				TextColor(white).Label("歌单操作：" + pl.Name)
+			more.Children(func() {
+				ui.Icon(c, iconMore).Size(15, 15)
+			})
+			if more.Clicked() {
+				anchor := more.Bounds()
+				if !a.presentNativePlaylistMenu(pl, anchor) {
+					a.setPhoneMenuAnchor(anchor)
+					a.phonePlaylistTarget = pl.ID
+				}
+			}
+		})
+		ui.Column(c).Height(38).Gap(2).Children(func() {
+			title := ui.Text(c.Key("grid-title"), pl.Name).FontSize(14.5).FontWeight(600).SingleLine()
+			a.phoneNavTitle(title, target)
+			n := pl.TrackCount
+			if n <= 0 {
+				n = max(len(pl.Tracks), len(pl.TrackIDs))
+			}
+			if saved && pl.Creator.Nickname != "" {
+				ui.Textf(c, "%d 首 · %s", n, pl.Creator.Nickname).FontSize(12).TextColor(p.muted).SingleLine()
+			} else {
+				ui.Textf(c, "%d 首", n).FontSize(12).TextColor(p.muted).SingleLine()
+			}
+		})
+	})
+	if card.Clicked() {
+		a.open(target)
+	}
 }
 
 // phoneLibraryRow is a playlist of the page's grouped card: its cover, its
@@ -245,15 +318,18 @@ func (a *app) phoneLibraryRow(c *ui.Context, pl *netease.Playlist, first, last, 
 	if last {
 		bottom = phoneLibraryRadius
 	}
+	target := route{page: pagePlaylist, id: pl.ID}
 	b := ui.ButtonBase(c.Key(pl.ID)).Height(68).Padding(0, 4, 0, 12).Gap(12).AlignItems(ui.Center).FocusRing(false).
 		Radius(top, top, bottom, bottom).Background(p.hover).Label(pl.Name)
 	if b.Pressed() {
 		b.Background(p.press)
 	}
 	b.Children(func() {
-		a.cover(c, pl.Cover(), 120, 48, 8)
+		cov := a.cover(c.Key("lib-cov"), pl.Cover(), 120, 48, 8)
+		a.phoneNavArt(cov, target)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, pl.Name).FontSize(16).SingleLine()
+			title := ui.Text(c.Key("lib-title"), pl.Name).FontSize(16).SingleLine()
+			a.phoneNavTitle(title, target)
 			n := pl.TrackCount
 			if n <= 0 {
 				n = max(len(pl.Tracks), len(pl.TrackIDs))

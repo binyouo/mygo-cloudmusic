@@ -154,6 +154,8 @@ func drawSmoke(p *ui.Painter, x, y float32, now time.Time, loud float32, color u
 	t := float64(now.UnixMilli()) / 1000
 	interval := smokeLife / smokeWisps
 	first := math.Floor(t / interval)
+	thresh := 0.6 + 0.4*loud
+	alphaScale := 0.5 * shown * (0.75 + 0.5*loud)
 	for j := range smokeWisps {
 		k := first - float64(j)
 		age := float32(t - k*interval)
@@ -162,15 +164,18 @@ func drawSmoke(p *ui.Painter, x, y float32, now time.Time, loud float32, color u
 		}
 		// A wisp of its own: how fast it drifts and rises, how it curls,
 		// how large it grows. Quiet music sheds fewer of them.
-		r := func(o float64) float32 { return lineRandom(k, o) }
-		if r(5) > 0.6+0.4*loud {
+		if lineRandom(k, 5) > thresh {
 			continue
 		}
 		f := age / smokeLife
-		wx := x - age*(12+22*r(1))
-		wy := y - age*(12+18*r(2)) + float32(math.Sin(float64(age)*(2.5+2*float64(r(3)))+float64(r(4))*2*math.Pi))*6*f
-		size := 3 + f*(12+10*r(4))
-		alpha := 0.5 * float32(math.Pow(float64(1-f), 1.4)) * shown * (0.75 + 0.5*loud)
+		alpha := alphaScale * float32(math.Pow(float64(1-f), 1.4))
+		if alpha < 0.015 {
+			continue
+		}
+		r4 := lineRandom(k, 4)
+		wx := x - age*(12+22*lineRandom(k, 1))
+		wy := y - age*(12+18*lineRandom(k, 2)) + float32(math.Sin(float64(age)*(2.5+2*float64(lineRandom(k, 3)))+float64(r4)*2*math.Pi))*6*f
+		size := 3 + f*(12+10*r4)
 		p.Shadow(ui.Rect{X: wx, Y: wy}, 0, 0, 0, size, size*0.45, color.Alpha(alpha))
 	}
 }
@@ -389,9 +394,12 @@ func (a *app) playerBar(c *ui.Context) {
 	heard := a.pickupHint(tr)
 	// Over the foot of the page: while content is under it, its edge frosts
 	// it, with a hairline along the top.
-	edge := ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight).
-		Material(glass.ScrollEdge{Hard: true, Bottom: true, Background: p.bg})
-	edge.Opacity(edgeShown(edge, a.underBottom))
+	edge := ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight)
+	if shown := edgeShown(edge, a.underBottom); shown > 0.001 {
+		edge.Material(glass.ScrollEdge{Hard: true, Bottom: true, Background: p.bg}).Opacity(shown)
+	} else {
+		edge.Opacity(0)
+	}
 	// The controls keep the middle, between sides that share what is left:
 	// narrower, the middle gives up to 140 DIPs, and what plays keeps room
 	// for its cover, some of its title and its heart.

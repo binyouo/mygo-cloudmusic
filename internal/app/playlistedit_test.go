@@ -977,7 +977,7 @@ func TestPhoneLongPressDragReordersPlaylist(t *testing.T) {
 	x, y := second.X+second.W/2, second.Y+second.H/2
 	tx, ty := third.X+third.W/2, third.Y+third.H-2
 	tt.FingerDown(x, y)
-	tt.Advance(600 * time.Millisecond)
+	tt.Advance(850 * time.Millisecond)
 	tt.Frame()
 	for k := 1; k <= 4; k++ {
 		f := float32(k) / 4
@@ -1015,7 +1015,7 @@ func TestCanceledPhoneReorderLeavesPlaylistUsable(t *testing.T) {
 	x, y := second.X+second.W/2, second.Y+second.H/2
 	tx, ty := third.X+third.W/2, third.Y+third.H-2
 	tt.FingerDown(x, y)
-	tt.Advance(600 * time.Millisecond)
+	tt.Advance(850 * time.Millisecond)
 	tt.Frame()
 	for k := 1; k <= 4; k++ {
 		f := float32(k) / 4
@@ -1036,6 +1036,57 @@ func TestCanceledPhoneReorderLeavesPlaylistUsable(t *testing.T) {
 	tt.Frame()
 	if got := a.pl.Current(); got == nil || got.ID != 1 {
 		t.Fatalf("a tap after the canceled drag played %+v, want song 1", got)
+	}
+}
+
+// Holding the playlist top header or pausing briefly (< 800ms) on a song row
+// must never start a playlist reorder drag on phone.
+func TestPhonePlaylistHeaderAndShortHoldDoNotDrag(t *testing.T) {
+	calls := 0
+	updatePlaylistOrder = func(pid int64, ids ...int64) error { calls++; return nil }
+	defer func() { updatePlaylistOrder = netease.UpdatePlaylistOrder }()
+
+	a := orderedPlaylistTestApp()
+	a.phone = true
+	pl := a.playlists[10]
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.Frame()
+
+	// Row 0 (the blurred playlist header) must be rejected by ReorderFrom.
+	if fn := a.ls().ReorderFrom; fn == nil || fn(0) {
+		t.Fatalf("expected ReorderFrom(0) to forbid dragging playlist header")
+	}
+	// Long-pressing the playlist header and dragging downward must not reorder.
+	tt.FingerDown(195, 110)
+	tt.Advance(1000 * time.Millisecond)
+	tt.Frame()
+	tt.FingerMove(195, 360)
+	tt.FingerUp(195, 360)
+	tt.Frame()
+
+	// Pausing briefly (550ms < 800ms) on a song row and dragging must scroll, not reorder.
+	second, ok := tt.Find("宝船")
+	if !ok {
+		t.Fatal("no second song row")
+	}
+	third, ok := tt.Find("晴天")
+	if !ok {
+		t.Fatal("no third song row")
+	}
+	x, y := second.X+second.W/2, second.Y+second.H/2
+	tx, ty := third.X+third.W/2, third.Y+third.H-2
+	tt.FingerDown(x, y)
+	tt.Advance(550 * time.Millisecond)
+	tt.Frame()
+	for k := 1; k <= 4; k++ {
+		f := float32(k) / 4
+		tt.FingerMove(x+(tx-x)*f, y+(ty-y)*f)
+	}
+	tt.FingerUp(tx, ty)
+	tt.Frame()
+
+	if got := testTrackIDs(pl.Tracks); !slices.Equal(got, []int64{1, 2, 3}) || calls != 0 {
+		t.Fatalf("short hold or header drag reordered playlist: got=%v calls=%d", got, calls)
 	}
 }
 

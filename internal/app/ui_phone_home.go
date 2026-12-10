@@ -16,7 +16,7 @@ import (
 func (a *app) phoneHome(c *ui.Context) {
 	pad := a.pagePadding()
 	top, bottom := a.insets(c)
-	topPad := top + 8
+	topPad := top + 3
 	if !a.phoneInlineRoot() {
 		topPad = top + pageGap
 	}
@@ -71,8 +71,9 @@ func (a *app) phoneHome(c *ui.Context) {
 // phoneHomeHeaderBar places the greeting title and the single canonical
 // message-center button on one horizontal baseline right below the status bar.
 func (a *app) phoneHomeHeaderBar(c *ui.Context, now time.Time) {
+	_ = now
 	ui.Row(c.Key("home-head")).AlignItems(ui.Center).Gap(12).Margin(0, 0, 14, 0).Children(func() {
-		ui.Text(c, greeting(now)).FontSize(32).FontWeight(800).LetterSpacing(-0.6).Grow(1).MinWidth(0).SingleLine()
+		a.phoneLargeTitleSpacer(c, 32, 0).Grow(1).MinWidth(0)
 		a.phoneInboxButton(c)
 	})
 }
@@ -80,6 +81,12 @@ func (a *app) phoneHomeHeaderBar(c *ui.Context, now time.Time) {
 // phoneInboxButton is the app's single phone entry to the message center,
 // wearing an unread badge when private messages or notifications wait.
 func (a *app) phoneInboxButton(c *ui.Context) {
+	if a.chromeActive {
+		// Native iOS 26 PhoneGlassTopBarView hosts the floating Liquid Glass
+		// inbox orb and unread badge; reserve the row slot to keep title width aligned.
+		ui.Box(c.Key("inbox-wrap")).Size(38, 38).AccessHidden(true)
+		return
+	}
 	p := a.pal
 	badge := a.messageBadge()
 	ui.Box(c.Key("inbox-wrap")).Size(38, 38).Center().Children(func() {
@@ -122,9 +129,11 @@ func (a *app) phoneDailyHeroCard(c *ui.Context, now time.Time) {
 		art = a.art.get(netease.Sized(coverURL, 400), true)
 	}
 	deep, rich, _ := dailyColors(art)
+	dailyRoute := route{page: pageDaily}
 	card := ui.ButtonBase(c.Key("daily-hero")).Grow(155).Basis(0).MinWidth(0).Height(146).Radius(18).
 		Padding(13, 14, 12, 14).Column().Justify(ui.SpaceBetween).AlignItems(ui.Start).
 		Clip().FocusRing(false).Label("每日推荐").TextColor(white)
+	a.phoneCardFrame(card, dailyRoute)
 	phonePressScale(c, card, 0.97)
 	card.LinearGradient(ui.LinearGradient{Angle: 128, Oklab: true, Stops: []ui.GradientStop{
 		{Color: deep, At: 0},
@@ -148,6 +157,7 @@ func (a *app) phoneDailyHeroCard(c *ui.Context, now time.Time) {
 		if coverURL != "" {
 			sleeve := ui.Box(c.Key("hero-sleeve")).Absolute().Right(12).Bottom(12).Size(58, 58).Radius(9).
 				Shadow(0, 8, 18, -4, ui.RGBA(0, 0, 0, 0.45)).PassThrough()
+			a.phoneNavArt(sleeve, dailyRoute)
 			sleeve.Children(func() {
 				a.coverFill(c, coverURL, 240, 9)
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(9).Border(0.75, white.Alpha(0.24)).PassThrough()
@@ -157,7 +167,8 @@ func (a *app) phoneDailyHeroCard(c *ui.Context, now time.Time) {
 		ui.Column(c).ZIndex(1).MinWidth(0).AlignSelf(ui.Stretch).Gap(2).PassThrough().Children(func() {
 			ui.Textf(c, "%d月%d日 · 每日更新", now.Month(), now.Day()).FontSize(11).FontWeight(650).
 				FontFeatures("tnum").TextColor(white.Alpha(0.74)).SingleLine()
-			ui.Text(c, "每日推荐").FontSize(19).FontWeight(800).LetterSpacing(-0.3).SingleLine()
+			heroTitle := ui.Text(c.Key("daily-hero-title"), "每日推荐").FontSize(19).FontWeight(800).LetterSpacing(-0.3).SingleLine()
+			a.phoneNavTitle(heroTitle, dailyRoute)
 			sub := a.dailyNote()
 			if len(songs) > 0 {
 				sub = dailyArtists(songs)
@@ -196,9 +207,11 @@ func (a *app) phoneDailyHeroCard(c *ui.Context, now time.Time) {
 }
 
 func (a *app) phoneFMHeroCard(c *ui.Context) {
+	fmRoute := route{page: pageFM}
 	card := ui.ButtonBase(c.Key("fm-hero")).Grow(100).Basis(0).MinWidth(0).Height(146).Radius(18).
 		Padding(13, 12, 12, 12).Column().Justify(ui.SpaceBetween).AlignItems(ui.Stretch).
 		Clip().FocusRing(false).Label("私人FM").TextColor(white)
+	a.phoneCardFrame(card, fmRoute)
 	phonePressScale(c, card, 0.97)
 	card.LinearGradient(ui.LinearGradient{Angle: 155, Stops: []ui.GradientStop{
 		{Color: ui.Hex("#28364a"), At: 0},
@@ -210,19 +223,22 @@ func (a *app) phoneFMHeroCard(c *ui.Context) {
 	card.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).PassThrough().Children(func() {
 			ui.Text(c, "无尽漫游").FontSize(11).FontWeight(650).TextColor(white.Alpha(0.72)).SingleLine()
-			ui.Row(c).Gap(2.5).Height(16).AlignItems(ui.End).Children(func() {
+			bars := ui.Row(c.Key("fm-hero-bars")).Gap(2.5).Height(16).AlignItems(ui.End)
+			a.phoneFMBars(bars)
+			bars.Children(func() {
 				for _, h := range []float32{7, 14, 10, 16} {
 					ui.Box(c).Size(2.5, h).Radius(1.25).Background(white.Alpha(0.76))
 				}
 			})
 		})
 		ui.Column(c).Gap(2).PassThrough().Children(func() {
-			ui.Text(c, "私人 FM").FontSize(17).FontWeight(800).LetterSpacing(-0.2).SingleLine()
+			fmTitle := ui.Text(c.Key("fm-hero-title"), "私人 FM").FontSize(17).FontWeight(800).LetterSpacing(-0.2).SingleLine()
+			a.phoneNavTitle(fmTitle, fmRoute)
 			ui.Text(c, "推荐 · 熟悉 · 探索").FontSize(11.5).TextColor(white.Alpha(0.72)).SingleLine()
 		})
 	})
 	if card.Clicked() {
-		a.open(route{page: pageFM})
+		a.open(fmRoute)
 	}
 }
 
@@ -252,28 +268,33 @@ func (a *app) phoneShelf(c *ui.Context, snap ui.Snap, children func()) {
 // phoneShelfCard is a 120 square playlist card of the shelves: its cover
 // with a play-count badge, its name under it.
 func (a *app) phoneShelfCard(c *ui.Context, pl *netease.Playlist) {
+	target := route{page: pagePlaylist, id: pl.ID}
 	card := ui.ButtonBase(c.Key(pl.ID)).Width(120).Column().Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(pl.Name)
 	phonePressScale(c, card, 0.97)
 	card.Children(func() {
-		art := ui.Box(c).AspectRatio(1).Radius(10)
+		art := ui.Box(c.Key("shelf-art")).AspectRatio(1).Radius(10)
 		if !art.InViewMargin(100, 132) {
 			art.Background(a.pal.hover)
 		} else {
+			a.phoneNavArt(art, target)
 			art.Children(func() {
 				a.coverFill(c, pl.Cover(), 400, 10)
 				if pl.PlayCount > 0 {
-					ui.Row(c).Absolute().Top(6).Right(6).Padding(1, 6).Radius(999).Gap(3).AlignItems(ui.Center).
-						Background(ui.RGBA(0, 0, 0, 0.35)).TextColor(white).Children(func() {
+					cnt := ui.Row(c.Key("shelf-cnt")).Absolute().Top(6).Right(6).Padding(1, 6).Radius(999).Gap(3).AlignItems(ui.Center).
+						Background(ui.RGBA(0, 0, 0, 0.35)).TextColor(white)
+					a.phonePlayCount(cnt, target)
+					cnt.Children(func() {
 						ui.Icon(c, iconPlay).Size(7, 7)
 						ui.Text(c, plays(pl.PlayCount)).FontSize(10).FontWeight(600).SingleLine()
 					})
 				}
 			})
 		}
-		ui.Text(c, pl.Name).FontSize(13).MaxLines(2).LineHeight(1.3)
+		title := ui.Text(c.Key("shelf-title"), pl.Name).FontSize(13).MaxLines(2).LineHeight(1.3)
+		a.phoneNavTitle(title, target)
 	})
 	if card.Clicked() {
-		a.open(route{page: pagePlaylist, id: pl.ID})
+		a.open(target)
 	}
 }
 
@@ -281,21 +302,26 @@ func (a *app) phoneShelfCard(c *ui.Context, pl *netease.Playlist) {
 // beside its name and its top three songs.
 func (a *app) phoneChartCard(c *ui.Context, pl *netease.Playlist, w float32) {
 	p := a.pal
+	target := route{page: pagePlaylist, id: pl.ID}
 	card := ui.ButtonBase(c.Key(pl.ID)).Width(w).MinHeight(120).Padding(14).Radius(14).Gap(12).AlignItems(ui.Center).
-		Background(p.hover).FocusRing(false).Label(pl.Name).OnClick(func() { a.open(route{page: pagePlaylist, id: pl.ID}) })
+		Background(p.hover).FocusRing(false).Label(pl.Name).OnClick(func() { a.open(target) })
 	phonePressScale(c, card, 0.97)
 	// The shells keep every snap point; only nearby cards lay out their
 	// three-song preview and ask for a cover.
 	if !card.InViewMargin(100, w) {
 		return
 	}
+	a.phoneCardFrame(card, target)
 	card.Children(func() {
-		ui.Box(c).Size(64, 64).Radius(9).Shrink(0).Children(func() {
+		cov := ui.Box(c.Key("chart-art")).Size(64, 64).Radius(9).Shrink(0)
+		a.phoneNavArt(cov, target)
+		cov.Children(func() {
 			a.coverFill(c, pl.Cover(), 200, 9)
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Baseline).Children(func() {
-				ui.Text(c, pl.Name).FontSize(16).FontWeight(700).SingleLine().Shrink(1).MinWidth(0)
+				title := ui.Text(c.Key("chart-title"), pl.Name).FontSize(16).FontWeight(700).SingleLine().Shrink(1).MinWidth(0)
+				a.phoneNavTitle(title, target)
 				ui.Text(c, pl.UpdateFreq).FontSize(12).TextColor(p.muted).SingleLine()
 			})
 			for i, line := range pl.Preview {

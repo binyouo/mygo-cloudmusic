@@ -33,6 +33,7 @@ type commentState struct {
 	loading bool
 	err     string
 	scroll  ui.ScrollState
+	list    ui.ListState
 	draft   string
 	replyID int64
 	replyTo string
@@ -237,43 +238,80 @@ func (a *app) commentsPane(c *ui.Context) {
 		return
 	}
 	now := c.Now()
-	scroll := ui.Scroll(c.Key("comments")).Grow(1).MinHeight(0).TrackScroll(&cs.scroll).Padding(4, 8, 48, 0)
+	hotRows := 0
+	if len(cs.hot) > 0 {
+		hotRows = 1 + len(cs.hot)
+	}
+	latestHdr := hotRows
+	footRow := latestHdr + 1 + len(cs.latest)
+	total := footRow + 1
+	cs.list.NearEnd = 5
+	cs.list.EndReached = func(int) {
+		if cs.more && !cs.loading && cs.err == "" {
+			a.loadComments()
+		}
+	}
+	cs.list.Key = func(row int) any {
+		switch {
+		case hotRows > 0 && row == 0:
+			return "hot-hdr"
+		case hotRows > 0 && row < hotRows:
+			return commentKey{true, cs.hot[row-1].ID}
+		case row == latestHdr:
+			return "latest-hdr"
+		case row < footRow:
+			return commentKey{false, cs.latest[row-latestHdr-1].ID}
+		default:
+			return "foot"
+		}
+	}
 	var end ui.Rect
-	scroll.Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
-			if len(cs.hot) > 0 {
-				commentHeading(c, "精彩评论")
-				for i := range cs.hot {
-					a.commentRow(c.Key(commentKey{true, cs.hot[i].ID}), &cs.hot[i], now)
-				}
+	list := ui.List(c.Key("comments"), &cs.list, total, func(row int) {
+		switch {
+		case hotRows > 0 && row == 0:
+			commentHeading(c, "精彩评论")
+		case hotRows > 0 && row < hotRows:
+			cm := &cs.hot[row-1]
+			if a.phone && cs.thread != "" {
+				a.commentRowDark(c.Key(commentKey{true, cm.ID}), cm, now, cs)
+			} else {
+				a.commentRow(c.Key(commentKey{true, cm.ID}), cm, now)
 			}
+		case row == latestHdr:
 			commentHeading(c, "最新评论 "+count(cs.total))
-			for i := range cs.latest {
-				a.commentRow(c.Key(commentKey{false, cs.latest[i].ID}), &cs.latest[i], now)
+		case row < footRow:
+			cm := &cs.latest[row-latestHdr-1]
+			if a.phone && cs.thread != "" {
+				a.commentRowDark(c.Key(commentKey{false, cm.ID}), cm, now, cs)
+			} else {
+				a.commentRow(c.Key(commentKey{false, cm.ID}), cm, now)
 			}
-			if cs.loading {
-				commentSkeleton(c.Key("more"), npShimmer(c), 2)
-			}
-			ui.Row(c.Key("foot")).Height(56).Center().Children(func() {
-				switch {
-				case cs.loading:
-				case cs.err != "":
-					retry := ui.ButtonBase(c.Key("retry")).Padding(6, 14).Radius(999).Background(white.Alpha(0.1)).Label("重试")
-					retry.Children(func() {
-						ui.Text(c, "加载失败，点按重试").FontSize(12.5).TextColor(white.Alpha(0.7))
-					})
-					if retry.Clicked() {
-						a.loadComments()
-					}
-				case !cs.more:
-					ui.Text(c, "没有更多评论了").FontSize(12).TextColor(white.Alpha(0.35))
+		default:
+			ui.Column(c.Key("foot")).Children(func() {
+				if cs.loading {
+					commentSkeleton(c.Key("more"), npShimmer(c), 2)
 				}
+				ui.Row(c).Height(56).Center().Children(func() {
+					switch {
+					case cs.loading:
+					case cs.err != "":
+						retry := ui.ButtonBase(c.Key("retry")).Padding(6, 14).Radius(999).Background(white.Alpha(0.1)).Label("重试")
+						retry.Children(func() {
+							ui.Text(c, "加载失败，点按重试").FontSize(12.5).TextColor(white.Alpha(0.7))
+						})
+						if retry.Clicked() {
+							a.loadComments()
+						}
+					case !cs.more:
+						ui.Text(c, "没有更多评论了").FontSize(12).TextColor(white.Alpha(0.35))
+					}
+				})
+				end = ui.Box(c.Key("end")).Height(0).Bounds()
 			})
-			end = ui.Box(c.Key("end")).Height(0).Bounds()
-		})
-	})
-	// The next page, once the foot is within a screen of coming into view.
-	if box := scroll.Bounds(); cs.more && !cs.loading && cs.err == "" && end.W > 0 && end.Y < box.Y+box.H*2 {
+		}
+	}).Grow(1).MinHeight(0).TrackScroll(&cs.scroll).Padding(4, 8, 48, 0).Gap(2)
+	// Load the next page if the first page is already short enough to show the foot.
+	if box := list.Bounds(); cs.more && !cs.loading && cs.err == "" && end.W > 0 && end.Y < box.Y+box.H*2 {
 		a.loadComments()
 	}
 }
@@ -286,12 +324,28 @@ func commentHeading(c *ui.Context, title string, colors ...ui.Color) {
 	ui.Text(c, title).FontSize(13).FontWeight(700).TextColor(ink.Alpha(0.55)).LetterSpacing(0.2).Padding(18, 12, 6, 12)
 }
 
+// commentRowDark renders a comment over the dark Now Playing backdrop while
+// still enabling reply actions on phone.
+func (a *app) commentRowDark(c *ui.Context, cm *netease.Comment, now time.Time, cs *commentState) {
+	a.commentRowStyled(c, cm, now, white, white.Alpha(0.07), cs)
+}
+
 // commentRow is a comment: who wrote it, what, and what it replies to,
 // when, from where, and how many liked it, with a thumb to like it too.
 func (a *app) commentRow(c *ui.Context, cm *netease.Comment, now time.Time, states ...*commentState) {
 	ink, background := white, white.Alpha(0.07)
+	var cs *commentState
 	if len(states) > 0 {
 		ink, background = a.pal.text, a.pal.hover
+		cs = states[0]
+	}
+	a.commentRowStyled(c, cm, now, ink, background, cs)
+}
+
+func (a *app) commentRowStyled(c *ui.Context, cm *netease.Comment, now time.Time, ink, background ui.Color, cs *commentState) {
+	var states []*commentState
+	if cs != nil {
+		states = []*commentState{cs}
 	}
 	ui.Row(c).Padding(12).Gap(12).Radius(12).AlignItems(ui.Start).Children(func() {
 		a.avatar(c, cm.User.AvatarURL, 34, ink.Alpha(0.1))

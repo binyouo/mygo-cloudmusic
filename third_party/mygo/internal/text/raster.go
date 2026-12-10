@@ -369,6 +369,92 @@ func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n i
 	return min(int(frac*float64(pl.n)), pl.n-1), pl.n, 0
 }
 
+// GlyphBatch looks up glyphs for one text block while holding s.mu once and
+// caching the subpixel placement parameters of the active font across a run.
+type GlyphBatch struct {
+	s        *System
+	scale    float32
+	scaleKey uint32
+	subpixel bool
+	lastFont *Font
+	lastN    int
+	lastRnd  bool
+}
+
+// BeginGlyphs starts a locked glyph lookup batch at scale pixels per DIP.
+// Call Close before invoking any other System method.
+func (s *System) BeginGlyphs(scale float32, opaque bool) GlyphBatch {
+	s.mu.Lock()
+	return GlyphBatch{
+		s:        s,
+		scale:    scale,
+		scaleKey: uint32(scale*256 + 0.5),
+		subpixel: opaque && s.subpixel,
+	}
+}
+
+// Close releases the lock acquired by BeginGlyphs.
+func (b *GlyphBatch) Close() {
+	b.s.mu.Unlock()
+}
+
+// Baseline returns the snapped baseline for y while the batch lock is held.
+func (b *GlyphBatch) Baseline(y float32) float32 {
+	return b.s.engine().baseline(y)
+}
+
+// Glyph returns the rasterized glyph image for (f, id) at pen x.
+func (b *GlyphBatch) Glyph(f *Font, id uint32, x float32, shade Shade) GlyphImage {
+	if f == nil {
+		return GlyphImage{}
+	}
+	s := b.s
+	shade = f.shadeFor(shade)
+	if f != b.lastFont {
+		pk := placeKey{f, b.scaleKey, b.subpixel}
+		pl, ok := s.places[pk]
+		if !ok {
+			pl.n, pl.round = s.engine().positions(f, b.scale, b.subpixel)
+			pl.n = max(pl.n, 1)
+			s.places[pk] = pl
+		}
+		b.lastFont, b.lastN, b.lastRnd = f, pl.n, pl.round
+	}
+	n := b.lastN
+	var q int
+	var carry float32
+	frac := float64(x) - math.Floor(float64(x))
+	if b.lastRnd {
+		if q = int(math.Floor(frac*float64(n) + 0.5)); q == n {
+			q, carry = 0, 1
+		}
+	} else {
+		q = min(int(frac*float64(n)), n-1)
+	}
+	key := glyphKey{font: f, id: id, scale: b.scaleKey, subX: uint8(q), shade: shade, subpixel: b.subpixel}
+	e, ok := s.glyphs[key]
+	if !ok {
+		if _, out := s.outGlyphs[key]; out {
+			return GlyphImage{}
+		}
+		failed := s.failed
+		g := s.rasterize(f, id, b.scale, float32(q)/float32(n), key.shade, key.subpixel)
+		e = &atlasEntry{g, s.frame}
+		if s.failed == failed {
+			s.glyphs[key] = e
+		} else {
+			if s.outGlyphs == nil {
+				s.outGlyphs = map[glyphKey]struct{}{}
+			}
+			s.outGlyphs[key] = struct{}{}
+		}
+	}
+	e.used = s.frame
+	g := e.GlyphImage
+	g.Left += carry
+	return g
+}
+
 // Baseline returns where the system's text stack draws a baseline that is
 // y device pixels from the top: on a whole pixel.
 func (s *System) Baseline(y float32) float32 {

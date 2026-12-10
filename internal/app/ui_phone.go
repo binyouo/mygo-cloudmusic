@@ -76,11 +76,13 @@ func (a *app) phoneTabRoot(page pageKind) route {
 
 func (a *app) phoneView(c *ui.Context) {
 	c.Root().Background(a.pal.bg)
+	a.phoneReducedMotion = c.Preferences().ReduceMotion
+	clear(a.phoneMatchSeen)
 	tr := a.pl.Current()
 	if tr == nil {
 		a.phoneIslandOpen = false
 	}
-	if a.nowPlaying && tr != nil {
+	if a.nowPlaying && tr != nil && !a.chromeActive {
 		if !a.phoneShown {
 			// The player rises into view on the pull machinery, which
 			// starts it under the fold and brings it up in paint-only frames.
@@ -100,41 +102,54 @@ func (a *app) phoneView(c *ui.Context) {
 			a.phonePlaybackSheet(c, tr)
 		}
 	} else {
-		a.phonePull, a.phoneClosing, a.phoneShown = ui.Point{}, false, false
-		a.phoneCoverOff = 0
-		a.phoneSheetHeld, a.phoneSheetAxis, a.phoneSheetDX, a.phoneSheetDY = "", 0, 0, 0
-		if a.phoneMiniHeld == "" {
-			// A press holding the mini player still owns its totals.
-			a.phoneMiniAxis, a.phoneMiniDX, a.phoneMiniDY = 0, 0, 0
-			a.phoneOpenPull = 0
+		if !a.chromeActive {
+			a.phonePull, a.phoneClosing, a.phoneShown = ui.Point{}, false, false
+			a.phoneCoverOff = 0
+			a.phoneSheetHeld, a.phoneSheetAxis, a.phoneSheetDX, a.phoneSheetDY = "", 0, 0, 0
+			if a.phoneMiniHeld == "" {
+				// A press holding the mini player still owns its totals.
+				a.phoneMiniAxis, a.phoneMiniDX, a.phoneMiniDY = 0, 0, 0
+				a.phoneOpenPull = 0
+			}
+			a.phonePaneAnim = false
+			a.phoneMorph = phoneMorph{}
+			a.phoneGhostLive = false
+			a.phoneStaged, a.phonePullOpen, a.phoneClosingRides = false, false, false
+			a.phoneCoverRect, a.phonePlayerMoving = ui.Rect{}, false
+			a.phoneFullTitleRect, a.phoneFullTitleSz, a.phoneFullPlayRect = ui.Rect{}, 0, ui.Rect{}
+			a.phoneDragBox, a.phoneDragRadius, a.phoneDragStartK = ui.Rect{}, 0, 0
+			a.phoneSurfaceAlpha, a.phoneUnderScale, a.phoneUnderDim, a.phoneDragScale = 0, 1, 0, 1
 		}
-		a.phonePaneAnim = false
-		a.phoneMorph = phoneMorph{}
-		a.phoneGhostLive = false
-		a.phoneStaged, a.phonePullOpen, a.phoneClosingRides = false, false, false
-		a.phoneCoverRect, a.phonePlayerMoving = ui.Rect{}, false
 		a.phonePages(c, tr, false)
 	}
-	a.phoneAlbumComments(c.Key("album-comments-sheet"))
-	a.phoneEventComments(c.Key("event-comments-sheet"))
-	a.phoneTrackSheet(c.Key("track-actions-sheet"))
-	a.phoneProgramSheet(c.Key("program-sheet"))
-	a.phonePlaylistActionsSheet(c.Key("playlist-actions-sheet"))
-	a.phonePlaylistPicker(c.Key("playlist-picker"))
-	if a.phoneDesc != "" {
-		desc := a.phoneDesc
-		a.phoneBottomSheet(c.Key("desc-sheet"), "简介", 0, false, func() { a.phoneDesc = "" }, nil, nil, func() {
-			ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
-				ui.Text(c, desc).FontSize(15).LineHeight(1.55).Selectable()
+	if !a.chromeActive || !a.nowPlaying {
+		a.phoneAlbumComments(c.Key("album-comments-sheet"))
+		a.phoneEventComments(c.Key("event-comments-sheet"))
+		a.phoneTrackSheet(c.Key("track-actions-sheet"))
+		a.phoneProgramSheet(c.Key("program-sheet"))
+		a.phonePlaylistActionsSheet(c.Key("playlist-actions-sheet"))
+		a.phonePlaylistPicker(c.Key("playlist-picker"))
+		if a.phoneDesc != "" {
+			desc := a.phoneDesc
+			a.phoneCardModal(c.Key("desc-sheet"), "desc-card", "简介", a.phoneDescTitle, false, func() {
+				a.phoneDesc, a.phoneDescTitle = "", ""
+			}, func() {
+				ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
+					ui.Text(c, desc).FontSize(15).LineHeight(1.58).Selectable()
+				})
 			})
-		})
+		}
+		a.phonePhotoViewer(c)
+		a.loginDialog(c)
+		a.playlistNameDialog(c)
+		a.deletePlaylistDialog(c)
 	}
-	a.loginDialog(c)
-	a.playlistNameDialog(c)
-	a.deletePlaylistDialog(c)
-	if a.toast != "" {
-		c.Toast(a.toast)
-		a.toast = ""
+	if !a.chromeActive || !a.nowPlaying {
+		a.flushPhoneToast(c)
+	}
+	if a.chromeActive {
+		_, _, bottom, _ := phoneSafeArea(c)
+		a.syncPhoneChrome(c, tr, bottom)
 	}
 }
 
@@ -165,14 +180,19 @@ const (
 func (a *app) phoneDock(c *ui.Context, tr *netease.Track, bottom float32, covered bool) {
 	p := a.pal
 	_, right, _, left := phoneSafeArea(c)
-	winW, _ := c.Size()
+	winW, winH := c.Size()
 	inset := max(phoneDockInset, (winW-left-right-560)/2)
 	foot := max(10, bottom-14)
-	if !covered {
+	if !covered && !(a.route.page == pageMessages && a.route.id != 0) {
 		edge := ui.Box(c.Key("phone-bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).
-			Height(bottom + a.phoneDockHeight(bottom)).PassThrough().
+			Height(bottom + a.phoneDockHeight(bottom, winW, winH)).PassThrough().
 			Material(glass.ScrollEdge{Bottom: true, Background: p.bg})
 		edge.Opacity(edgeShown(edge, a.underBottom))
+	}
+	if a.chromeActive {
+		// Native iOS 26 UIGlassContainerEffect dock renders the floating Tab bar,
+		// Search orb, MiniPlayer, and SortBar above the Metal surface.
+		return
 	}
 	dock := ui.Column(c.Key("phone-dock")).Absolute().Left(left + inset).Right(right + inset).
 		Bottom(foot).Gap(phoneDockGap).AccessHidden(covered)
@@ -232,7 +252,13 @@ func (a *app) phoneSortBar(c *ui.Context) {
 		if s.track != 0 {
 			ui.Text(c, "已选 1 首").FontSize(13).FontWeight(650).TextColor(p.text)
 			ui.Spacer(c)
-			end := pillButton(c.Key("sort-to-end"), nil, "置底", p.hover.Over(p.bg), p.text).Height(34).PaddingX(14).Label("置底")
+			topBtn := pillButton(c.Key("sort-to-top"), nil, "置顶", p.hover.Over(p.bg), p.text).Height(34).PaddingX(12).Label("置顶")
+			if s.sending {
+				topBtn.Disabled(true).Opacity(0.4)
+			} else if topBtn.Clicked() {
+				a.moveSortTrackToTop()
+			}
+			end := pillButton(c.Key("sort-to-end"), nil, "置底", p.hover.Over(p.bg), p.text).Height(34).PaddingX(12).Label("置底")
 			if s.sending {
 				end.Disabled(true).Opacity(0.4)
 			} else if end.Clicked() {
@@ -240,7 +266,7 @@ func (a *app) phoneSortBar(c *ui.Context) {
 			}
 			return
 		}
-		ui.Text(c, "点歌选择要移动的歌曲").FontSize(12.5).TextColor(p.muted).Grow(1).SingleLine()
+		ui.Text(c, "长按歌曲可拖动，点选可置顶或置底").FontSize(12.5).TextColor(p.muted).Grow(1).SingleLine()
 	})
 }
 
@@ -411,13 +437,33 @@ func (a *app) phoneDetailBackdrop() bool {
 // page's single canonical toolbar actions.
 func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 	p := a.pal
+	winW, _ := c.Size()
+	scrollY := a.ps().Y
 	sorting := a.route.page == pagePlaylist && a.sortingFor(a.route.id)
 	inlineRoot := !canBack && a.phoneInlineRoot()
-	edge := ui.Box(c.Key("phone-top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 56).PassThrough()
+	if !canBack {
+		a.phoneBackTitleText = ""
+	}
+	largeTitle, baseSize, restY, hasLarge := "", float32(0), float32(0), false
+	if !sorting {
+		largeTitle, baseSize, restY, hasLarge = a.phoneCollapsingLargeTitle(c, top)
+	}
+	edgeH := top + 56
+	if a.chromeActive && a.route.page == pageMessages && a.route.id == 0 && a.profile != nil {
+		// Extend the frosted scroll edge beneath the pinned native Messages category bar.
+		edgeH = top + 108
+	}
+	edge := ui.Box(c.Key("phone-top-edge")).Absolute().Top(0).Left(0).Right(0).Height(edgeH).PassThrough()
 	var shown float32
 	switch {
 	case a.route.page == pagePlaylist || a.route.page == pageAlbum || a.route.page == pagePodcast:
-		shown = clamp01(a.ps().Y / 56)
+		shown = clamp01(scrollY / 56)
+		edge.Material(phoneTopEdge{Background: p.bg})
+		edge.Opacity(shown)
+	case hasLarge:
+		// Frost the top edge in 1:1 scroll lockstep with the collapsing large title
+		// so the shrinking title never floats unbacked over scrolling cards.
+		shown = clamp01(scrollY / 56)
 		edge.Material(phoneTopEdge{Background: p.bg})
 		edge.Opacity(shown)
 	case a.route.page == pageMessages && a.route.id == 0:
@@ -434,17 +480,81 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 		shown = 1
 		edge.Opacity(1)
 	}
+
+	if hasLarge {
+		// Single-node scroll-collapsing title (§3 Rule 2): scales & translates
+		// directly from its large resting slot into the centered 17pt top bar
+		// without duplicating a second cross-fading text node.
+		collapseT := clamp01(scrollY / 56)
+		x0 := a.pagePadding()
+		overscroll := max(0, -scrollY)
+		if slot := a.phoneLargeTitleSlot; a.phonePreviewScroll == nil && a.phoneEdge.X == 0 && slot.H > 0 {
+			if slot.X > 0 {
+				x0 = slot.X
+			}
+			// MyGo clamps ScrollState.Y to >= 0 and applies rubberband pull-down
+			// via Scroll contentOver, which shifts slot.Bounds().Y below restY.
+			if scrollY <= 0.5 && slot.Y > restY {
+				overscroll = slot.Y - restY
+			}
+		}
+		targetScale := float32(17.0) / baseSize
+		scale := lerp(1.0, targetScale, collapseT)
+		if overscroll > 0 {
+			scale = 1.0 + min(0.05, overscroll/500)
+		}
+		var tw, th float32
+		if a.phoneNavTitleKey.text == largeTitle && a.phoneNavTitleKey.size == baseSize {
+			tw, th = a.phoneNavTitleDim.w, a.phoneNavTitleDim.h
+		} else {
+			tw, th = c.MeasureText(0, ui.Span{Text: largeTitle, Size: baseSize, Weight: 800, LetterSpacing: -0.5})
+			if th <= 0 {
+				th = baseSize * 1.2
+			}
+			a.phoneNavTitleKey.text, a.phoneNavTitleKey.size = largeTitle, baseSize
+			a.phoneNavTitleDim.w, a.phoneNavTitleDim.h = tw, th
+		}
+		cy0 := restY + th*0.5 + overscroll
+		visW := tw * targetScale
+		minCenterLeft := float32(64)
+		if canBack {
+			minCenterLeft = 104
+		}
+		x1 := clampL((winW-visW)*0.5, minCenterLeft, max(minCenterLeft, winW-64-visW))
+		cy1 := top + 22
+		curX := lerp(x0, x1, collapseT)
+		curCY := lerp(cy0, cy1, collapseT)
+		a.phoneNavTitleScale = scale
+		a.phoneNavTitleRect = ui.Rect{X: curX, Y: curCY - th*scale*0.5, W: tw * scale, H: th * scale}
+
+		// Scale BEFORE Translate: MyGo's Transform.Then applies earlier ops first,
+		// so scaling first keeps (curX-x0, curCY-cy0) in unscaled screen DIPs.
+		ui.Text(c.Key("nav-large-title"), largeTitle).
+			Absolute().Left(x0).Top(cy0 - th*0.5).
+			FontSize(baseSize).FontWeight(800).LetterSpacing(-0.5).SingleLine().
+			IgnoreInput(true).TransformOrigin(0, 0.5).
+			Scale(scale, scale).Translate(curX-x0, curCY-cy0)
+	}
+
 	if inlineRoot && shown <= 0.01 {
 		return
 	}
-	titleOpacity := shown
-	if a.route.page == pageMessages && a.route.id == 0 {
-		titleOpacity = 1
+	if !hasLarge {
+		// End-only compact inline title fades in once ~50% of the header collapse completes.
+		titleOpacity := clamp01((shown - 0.48) / 0.52)
+		if (a.route.page == pageMessages && a.route.id == 0) || sorting {
+			titleOpacity = 1
+		}
+		if title := a.phoneTitle(); title != "" {
+			ui.Box(c).Absolute().Top(top).Left(96).Right(96).Height(44).Center().PassThrough().Children(func() {
+				ui.Text(c.Key("nav-inline-title"), title).FontSize(17).FontWeight(600).SingleLine().Opacity(titleOpacity)
+			})
+		}
 	}
-	if title := a.phoneTitle(); title != "" {
-		ui.Box(c).Absolute().Top(top).Left(60).Right(60).Height(44).Center().PassThrough().Children(func() {
-			ui.Text(c, title).FontSize(17).FontWeight(600).SingleLine().Opacity(titleOpacity)
-		})
+	if a.chromeActive {
+		// Native iOS 26 PhoneGlassTopBarView renders fixed top-bar glass capsules
+		// (Back, Playlist toolbar, Read-All pill, Sort cancel/done) above Metal.
+		return
 	}
 	onDark := a.phoneDetailBackdrop() && shown < 0.55 && !sorting
 	row := ui.Row(c).Absolute().Top(top).Left(0).Right(0).Height(44).PaddingX(16).Gap(8).AlignItems(ui.Center)
@@ -459,7 +569,7 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 			}
 			cancel.Children(func() { ui.Text(c, "取消").FontSize(15).TextColor(p.accent) })
 		} else if canBack {
-			a.phoneGlassButtonStyled(c.Key("back"), iconBack, "返回", onDark, a.back)
+			a.phoneBackCapsule(c.Key("back"), onDark, a.back)
 		}
 		ui.Spacer(c)
 		if sorting {
@@ -483,7 +593,7 @@ func (a *app) phoneNavBar(c *ui.Context, top float32, canBack bool) {
 				a.phonePlaylistToolbar(c, pl, onDark)
 			}
 		case pageMessages:
-			if a.route.id == 0 && a.route.section == messagePrivate && a.profile != nil {
+			if a.route.id == 0 && a.profile != nil {
 				a.phoneReadAllPill(c)
 			}
 		}
@@ -526,11 +636,13 @@ func (a *app) phonePlaylistToolbar(c *ui.Context, pl *netease.Playlist, onDark b
 		ui.Box(c).Width(0.5).Height(14).Background(fg.Alpha(0.18)).AccessHidden(true)
 
 		more := ui.ButtonBase(c.Key("playlist-more")).Size(34, 30).Radius(15).Center().
-			Label("歌单操作：" + pl.Name).TextColor(fg).OnClick(func() {
-			a.phonePlaylistTarget = pl.ID
-		})
+			Label("歌单操作：" + pl.Name).TextColor(fg)
 		phonePressScale(c, more, 0.91)
 		more.Children(func() { ui.Icon(c, iconMore).Size(17, 17) })
+		if more.Clicked() {
+			a.setPhoneMenuAnchor(more.Bounds())
+			a.phonePlaylistTarget = pl.ID
+		}
 	})
 }
 
@@ -679,10 +791,11 @@ func (a *app) phoneHeader(c *ui.Context, canBack bool) {
 		}
 		if a.route.page == pagePlaylist && a.phonePlaylistSearch {
 			a.playlistSearch(c.Key("playlist-search"))
-			ui.ButtonBase(c.Key("cancel-playlist-search")).MinWidth(44).Height(44).Shrink(0).Center().Label("取消歌单搜索").OnClick(func() {
+			cancelBtn := ui.ButtonBase(c.Key("cancel-playlist-search")).MinWidth(44).Height(44).Shrink(0).Center().Label("取消歌单搜索").OnClick(func() {
 				a.phonePlaylistSearch, a.phonePlaylistEditing = false, false
 				a.clearPlaylistSearch()
-			}).Children(func() { ui.Text(c, "取消").FontSize(14).TextColor(p.accent) })
+			})
+			cancelBtn.Children(func() { ui.Text(c, "取消").FontSize(14).TextColor(p.accent) })
 		}
 	})
 }
@@ -693,7 +806,8 @@ func (a *app) phoneSearchPreview(c *ui.Context) {
 	if text == "" {
 		text, color = "搜索歌曲、歌手、播客", p.muted
 	}
-	ui.Row(c).Height(40).Radius(12).PaddingX(10).Gap(7).AlignItems(ui.Center).Background(phoneSearchFill(p)).Children(func() {
+	preview := ui.Row(c).Height(40).Radius(12).PaddingX(10).Gap(7).AlignItems(ui.Center).Background(phoneSearchFill(p))
+	preview.Children(func() {
 		ui.Icon(c, iconSearch).Size(14, 14).TextColor(p.muted)
 		ui.Text(c, text).FontSize(15).TextColor(color).SingleLine().MinWidth(0).Shrink(1)
 	})
@@ -893,15 +1007,23 @@ func hotBadge(icon int) string {
 // heart square, the name over its count, and the heart-mode pill.
 func (a *app) phoneLikedCard(c *ui.Context, pl *netease.Playlist) {
 	p := a.pal
+	target := route{page: pagePlaylist, id: pl.ID}
 	card := ui.ButtonBase(c.Key("liked")).Height(72).Radius(14).PaddingX(14).Gap(12).AlignItems(ui.Center).Margin(0, 0, 4, 0).
 		Background(p.hover).Label("我喜欢的音乐")
+	if card.Pressed() {
+		card.Background(p.press)
+	}
+	phonePressScale(c, card, 0.98)
 	card.Children(func() {
-		ui.Box(c).Size(48, 48).Radius(10).Center().
-			LinearGradient(ui.LinearGradient{Angle: 145, From: p.accent, To: p.accent.Mix(ui.RGB(0, 0, 0), 0.35)}).Children(func() {
+		art := ui.Box(c.Key("liked-art")).Size(48, 48).Radius(10).Center().
+			LinearGradient(ui.LinearGradient{Angle: 145, From: p.accent, To: p.accent.Mix(ui.RGB(0, 0, 0), 0.35)})
+		a.phoneNavArt(art, target)
+		art.Children(func() {
 			ui.Icon(c, iconHeartFill).Size(22, 22).TextColor(white)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, "我喜欢的音乐").FontSize(16).FontWeight(600).SingleLine()
+			title := ui.Text(c.Key("liked-title"), "我喜欢的音乐").FontSize(16).FontWeight(600).SingleLine()
+			a.phoneNavTitle(title, target)
 			n := pl.TrackCount
 			if n <= 0 {
 				n = max(len(pl.Tracks), len(pl.TrackIDs))
@@ -909,13 +1031,15 @@ func (a *app) phoneLikedCard(c *ui.Context, pl *netease.Playlist) {
 			ui.Textf(c, "%d 首", n).FontSize(13).TextColor(p.muted).SingleLine()
 		})
 		icon, text, run := a.heartModeAction()
-		pill := ui.ButtonBase(c.Key("heart")).Height(30).PaddingX(10).Gap(4).Radius(15).AlignItems(ui.Center).
+		pill := ui.ButtonBase(c.Key("heart")).Height(38).PaddingX(12).Gap(5).Radius(19).AlignItems(ui.Center).
 			Background(p.bg).Label(text)
+		phonePressScale(c, pill, 0.95)
 		pill.Children(func() {
-			ui.Icon(c, icon).Size(12, 12).TextColor(p.accent)
-			ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(p.accent).SingleLine()
+			ui.Icon(c, icon).Size(13, 13).TextColor(p.accent)
+			ui.Text(c, text).FontSize(12.5).FontWeight(600).TextColor(p.accent).SingleLine()
 		})
 		if pill.Clicked() {
+			mygo.Haptics.Light()
 			run()
 		}
 	})
@@ -938,10 +1062,13 @@ func (a *app) phonePlaylistRows(c *ui.Context, lists []netease.Playlist, manage 
 			b.Background(p.hover)
 		}
 		canManage := manage && pl.SpecialType != 5
+		target := route{page: pagePlaylist, id: pl.ID}
 		b.Children(func() {
-			a.cover(c, pl.Cover(), 120, 52, 6)
+			cov := a.cover(c.Key("cov"), pl.Cover(), 120, 52, 6)
+			a.phoneNavArt(cov, target)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, pl.Name).FontSize(16).SingleLine()
+				title := ui.Text(c.Key("title"), pl.Name).FontSize(16).SingleLine()
+				a.phoneNavTitle(title, target)
 				n := pl.TrackCount
 				if n <= 0 {
 					n = max(len(pl.Tracks), len(pl.TrackIDs))
@@ -1031,61 +1158,71 @@ func (a *app) phoneTabs(c *ui.Context, selected *int, labels ...string) bool {
 	return false
 }
 
-// phoneSegmented is a full-width iOS segmented control with an elastic
-// leading-edge-first raised pill (~15% height compression at peak stretch)
-// and concentric corner radii (outer 12 - inset 3 = inner 9).
+// phoneSegmented is a full-width zero-lag in-flow Liquid Glass segmented
+// control with an elastic leading-edge-first sliding pill and concentric radii.
 func (a *app) phoneSegmented(c *ui.Context, selected *int, labels []string, display ...string) bool {
 	p := a.pal
-	const height, inset, radius = 34, 3, 12
-	const innerRadius = radius - inset // Concentric: 12 - 3 = 9
-	track := ui.RGBA(118, 118, 128, 0.12)
-	pillFill := ui.RGB(255, 255, 255)
-	divider := ui.RGBA(60, 60, 67, 0.16)
+	const height, inset, radius = 40, 3, 20
+	const innerRadius = radius - inset // Concentric full pill: 20 - 3 = 17
+	divider := ui.RGBA(60, 60, 67, 0.14)
 	if p.dark {
-		track = ui.RGBA(255, 255, 255, 0.08)
-		pillFill = ui.RGBA(255, 255, 255, 0.18)
-		divider = ui.RGBA(255, 255, 255, 0.12)
+		divider = ui.RGBA(255, 255, 255, 0.14)
 	}
 	before := *selected
 	n := len(labels)
 	parts := ui.SegmentedBase(c, selected, n)
+	// Drive the elastic pill in normalized slot units (0..n*100) rather than raw
+	// pixels so mounting (frame 1 LayoutBounds().W == 0 -> measured width on frame 2)
+	// or rotation never triggers a spurious spring jump on the pill.
+	const slotUnit = float32(100)
+	normL := float32(*selected) * slotUnit
+	normR := normL + slotUnit
+	normPill := phoneElasticPillRect(parts.Track, normL, normR, inset, height-2*inset, false)
+	lift := clamp01(abs32(normPill.X-normL) / (slotUnit * 0.35))
 	trackW := parts.Track.LayoutBounds().W
 	if trackW <= 2*inset {
 		winW, _ := c.Size()
 		trackW = max(120, winW-2*a.pagePadding())
 	}
 	segW := max(1, (trackW-2*inset)/float32(max(1, n)))
-	targetL := inset + float32(*selected)*segW
-	targetR := targetL + segW
-	pillLocal := phoneElasticPillRect(parts.Track, targetL, targetR, inset, height-2*inset, false)
-	a.phoneSegPillRect = pillLocal
+	a.phoneSegPillRect = ui.Rect{
+		X: inset + (normPill.X/slotUnit)*segW,
+		Y: normPill.Y,
+		W: (normPill.W / slotUnit) * segW,
+		H: normPill.H,
+	}
 	dark := p.dark
-	parts.Track.Grow(1).MinWidth(0).Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(pt *ui.Painter, r ui.Rect) {
-		if n == 0 || r.W <= 2*inset {
-			return
-		}
-		realSegW := (r.W - 2*inset) / float32(n)
-		scaleX := realSegW / segW
-		pill := ui.Rect{
-			X: r.X + inset + (pillLocal.X-inset)*scaleX,
-			Y: r.Y + pillLocal.Y,
-			W: pillLocal.W * scaleX,
-			H: pillLocal.H,
-		}
-		for i := 1; i < n; i++ {
-			x := r.X + inset + float32(i)*realSegW
-			if x >= pill.X-4 && x <= pill.X+pill.W+4 {
-				continue
+	parts.Track.Grow(1).MinWidth(0).Height(height).Padding(inset).Radius(radius).
+		Material(liquidGlass{Kind: glassRegular}).
+		Shadow(0, 4, 14, -4, glassShadowColor(dark)).
+		Draw(func(pt *ui.Painter, r ui.Rect) {
+			if n == 0 || r.W <= 2*inset {
+				return
 			}
-			pt.Fill(ui.Rect{X: x - 0.5, Y: r.Y + 8, W: 0.8, H: r.H - 16}, divider, 0)
-		}
-		rad := min(float32(innerRadius), pill.H*0.5)
-		if !dark {
-			pt.Shadow(pill, rad, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.14))
-		}
-		pt.Fill(pill, pillFill, rad)
-		paintPillHighlight(pt, pill, rad, dark)
-	}).Children(func() {
+			realSegW := (r.W - 2*inset) / float32(n)
+			pill := ui.Rect{
+				X: r.X + inset + (normPill.X/slotUnit)*realSegW,
+				Y: r.Y + normPill.Y,
+				W: (normPill.W / slotUnit) * realSegW,
+				H: normPill.H,
+			}
+			for i := 1; i < n; i++ {
+				x := r.X + inset + float32(i)*realSegW
+				if x >= pill.X-4 && x <= pill.X+pill.W+4 {
+					continue
+				}
+				pt.Fill(ui.Rect{X: x - 0.5, Y: r.Y + 10, W: 0.8, H: r.H - 20}, divider, 0)
+			}
+			rad := min(float32(innerRadius), pill.H*0.5)
+			if !dark {
+				pt.Shadow(pill, rad, 0, 2, 7, -1, ui.RGBA(0, 0, 0, 0.12))
+				pt.Fill(pill, ui.RGBA(255, 255, 255, lerp(0.76, 0.28, lift)), rad)
+			} else {
+				pt.Fill(pill, ui.RGBA(255, 255, 255, lerp(0.16, 0.24, lift)), rad)
+			}
+			liquidGlass{Kind: glassLens, Lift: lift}.PaintMaterial(pt, pill, [4]float32{rad, rad, rad, rad})
+			paintPillHighlight(pt, pill, rad, dark)
+		}).Children(func() {
 		for i, l := range labels {
 			shown := l
 			if i < len(display) && display[i] != "" {
@@ -1129,6 +1266,25 @@ func (a *app) openPhonePlayer() {
 	a.phoneSearchEditing, a.phonePlaylistEditing = false, false
 	a.phoneDetails = false
 	a.phoneSheet = phoneSheetClosed
+	if a.chromeActive {
+		a.nowPlaying = true
+		a.chromeMorphing = true
+		if a.chrome != nil {
+			a.chrome.RequestOpenPlayer(true)
+		}
+		if a.npWin != nil {
+			a.npWin.Invalidate()
+		}
+		return
+	}
+	if a.nowPlaying && a.phoneClosing {
+		// Mid-flight interruption: take over from the current closing frame
+		// without resetting or waiting for the close to land.
+		a.phoneClosing, a.phoneClosingRides = false, false
+		a.phoneDragBox, a.phoneDragRadius, a.phoneDragStartK = ui.Rect{}, 0, 0
+		a.phoneOpening = true
+		return
+	}
 	// A tap opens the player staged: its inside shows in groups on the
 	// morph's spring. A pull that crosses the fold opens it riding the
 	// finger, which the drag machinery sees to.
@@ -1151,21 +1307,28 @@ func (a *app) phoneMiniPlayer(c *ui.Context, tr *netease.Track) {
 		AlignItems(ui.Center).Radius(phoneMiniRadius).
 		Material(liquidGlass{}).
 		Shadow(0, 6, 24, -6, glassShadowColor(p.dark))
-	if r := bar.LayoutBounds(); r.W > 0 && r.H > 0 {
-		a.phonePlatter = r
+	if !a.nowPlaying {
+		if r := bar.LayoutBounds(); r.W > 0 && r.H > 0 {
+			a.phonePlatter = r
+		}
 	}
 	a.phoneMiniDrag(c, "mini-player", bar)
 	bar.Children(func() {
 		openButton := ui.ButtonBase(c.Key("open-player")).Grow(1).MinWidth(0).Height(phoneMiniSize).Gap(10).
 			AlignItems(ui.Center).Justify(ui.Start).Label("打开正在播放").OnClick(open)
 		a.phoneMiniDrag(c, "open-player", openButton)
-		// The platter gives on a press and bounces back, as Liquid Glass
-		// does: a squash with an overshoot, in paint-only frames. The pose
-		// carries the glass with it, so the whole capsule dents. The
-		// transport buttons keep their own give.
 		pillPose := ui.Pose{Scale: 1}
 		if openButton.Pressed() {
 			pillPose.Scale = 0.92
+		} else if a.phoneClosing && !c.Preferences().ReduceMotion {
+			// Liquid Glass Catch: as the closing Now Playing sheet enters its
+			// final 30% of landing approach, the mini capsule swells to absorb
+			// the landing momentum and springs home on npGlassPress (Bounce 0.45).
+			k := float32(a.phoneMorph.k(c.Now()))
+			if k < 0.30 {
+				catch := 1 - clamp01(k/0.30)
+				pillPose.Scale = 1 + 0.045*catch
+			}
 		}
 		bar.AnimatePose(pillPose, ui.Animation{Spring: npGlassPress})
 		pressPose := ui.Pose{Scale: 1}
@@ -1173,8 +1336,6 @@ func (a *app) phoneMiniPlayer(c *ui.Context, tr *netease.Track) {
 			pressPose.Scale = 0.96
 		}
 		openButton.AnimatePose(pressPose, ui.Animation{Spring: npGlassPress})
-		// A track swipe slides the capsule's contents a little with it,
-		// as the iPhone's does, and it springs home on release.
 		slide, slideAnim := float32(0), ui.Snappy
 		if a.phoneMiniAxis == phoneAxisX {
 			slide = ui.Rubberband(a.phoneMiniDX, -120, 120, 300) * 0.45
@@ -1184,15 +1345,23 @@ func (a *app) phoneMiniPlayer(c *ui.Context, tr *netease.Track) {
 		}
 		openButton.AnimatePose(ui.Pose{X: slide}, slideAnim)
 		openButton.Children(func() {
-			// Apple Music's mini player is the cover thumbnail, the song
-			// title on one line, and nothing else — no artist line, no
-			// progress ring, no previous button.
 			a.miniRing(c, tr, open)
-			ui.Column(c).Grow(1).MinWidth(0).Justify(ui.Center).IgnoreInput(true).Children(func() {
+			titleCol := ui.Column(c).Grow(1).MinWidth(0).Justify(ui.Center).IgnoreInput(true)
+			if !a.nowPlaying {
+				if r := titleCol.LayoutBounds(); r.W > 0 && r.H > 0 {
+					a.phoneMiniTitleRect = r
+				}
+			}
+			titleCol.Children(func() {
 				a.phoneMarquee(c, tr.Name)
 			})
 		})
-		playButton(c.Key("mini-play"), a.pl.Playing(), 21, p.text).Size(44, 44).OnClick(a.pl.TogglePlay)
+		miniPlay := playButton(c.Key("mini-play"), a.pl.Playing(), 21, p.text).Size(44, 44).OnClick(a.pl.TogglePlay)
+		if !a.nowPlaying {
+			if r := miniPlay.LayoutBounds(); r.W > 0 && r.H > 0 {
+				a.phoneMiniPlayRect = r
+			}
+		}
 		iconButton(c.Key("mini-next"), iconNext, 20, p.text, "下一首").Size(44, 44).OnClick(a.pl.Next)
 	})
 }
@@ -1295,8 +1464,10 @@ func (a *app) miniRing(c *ui.Context, tr *netease.Track, open func()) {
 	phonePressScale(c, art, 0.94)
 	art.Children(func() {
 		cover := a.coverTile(c, a.phoneThumbBitmap(tr), size, 7).IgnoreInput(true)
-		if r := cover.LayoutBounds(); r.W > 0 && r.H > 0 {
-			a.phoneMiniArt = r
+		if !a.nowPlaying {
+			if r := cover.LayoutBounds(); r.W > 0 && r.H > 0 {
+				a.phoneMiniArt = r
+			}
 		}
 	})
 }
@@ -1361,7 +1532,28 @@ func (a *app) phoneMarquee(c *ui.Context, title string) {
 			return
 		}
 		off, wait := phoneMarqueeOffset(p.Now(), start, tw-r.W)
-		p.Clip(r, 0, func() { p.TextLayout(layout, r.X-off, r.Y, p.Theme().Text) })
+		p.Clip(r, 0, func() {
+			p.TextLayout(layout, r.X-off, r.Y, p.Theme().Text)
+			// _applyMarqueeFade: feather overflowing leading/trailing edges.
+			bg := p.Theme().Surface
+			if bg.A == 0 {
+				bg = p.Theme().Background
+			}
+			const fadeW = float32(10)
+			if off > 0.5 {
+				p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: min(fadeW, r.W*0.25), H: r.H}, ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{{Color: bg.Alpha(0.75), At: 0}, {Color: bg.Alpha(0), At: 1}},
+				}, 0)
+			}
+			if tw-r.W-off > 0.5 {
+				fw := min(fadeW, r.W*0.25)
+				p.FillGradient(ui.Rect{X: r.X + r.W - fw, Y: r.Y, W: fw, H: r.H}, ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{{Color: bg.Alpha(0), At: 0}, {Color: bg.Alpha(0.75), At: 1}},
+				}, 0)
+			}
+		})
 		p.After(wait)
 	})
 }
@@ -1431,12 +1623,22 @@ func (a *app) phonePlaybackSheet(c *ui.Context, tr *netease.Track) {
 	default:
 		return
 	}
-	a.phoneBottomSheet(c.Key(sheet), title, heightLimit, true, func() { a.phoneSheet = phoneSheetClosed }, func() {
-		if sheet == phoneSheetDisplay {
-			iconButton(c.Key("back"), iconBack, 18, white.Alpha(0.85), "返回更多操作").Size(44, 44).
-				OnClick(func() { a.phoneSheet = phoneSheetOptions })
-		}
-	}, nil, func() {
+	if sheet == phoneSheetOptions || sheet == phoneSheetDisplay {
+		a.phoneAnchoredPanel(c.Key(sheet), "player-options", title, heightLimit, true, func() { a.phoneSheet = phoneSheetClosed }, func() {
+			if sheet == phoneSheetDisplay {
+				iconButton(c.Key("back"), iconBack, 18, white.Alpha(0.85), "返回更多操作").Size(38, 38).
+					OnClick(func() { a.phoneSheet = phoneSheetOptions })
+			}
+		}, func() {
+			if sheet == phoneSheetOptions {
+				a.phonePlayerOptions(c, tr)
+			} else {
+				a.phoneDisplayOptions(c, tr.ProgramID == 0)
+			}
+		})
+		return
+	}
+	a.phoneBottomSheet(c.Key(sheet), title, heightLimit, true, func() { a.phoneSheet = phoneSheetClosed }, nil, nil, func() {
 		switch sheet {
 		case phoneSheetQueue:
 			// The queue's tools take a row of their own under the header:
@@ -1466,10 +1668,11 @@ func (a *app) phonePlaybackSheet(c *ui.Context, tr *netease.Track) {
 			ui.Text(c.Key("comment-track"), a.comments.name).FontSize(14).FontWeight(650).
 				TextColor(white.Alpha(0.75)).SingleLine().Padding(8, 12).Shrink(0)
 			a.commentsPane(c)
-		case phoneSheetOptions:
-			a.phonePlayerOptions(c, tr)
-		case phoneSheetDisplay:
-			a.phoneDisplayOptions(c, tr.ProgramID == 0)
+			if a.comments != nil && a.comments.thread != "" {
+				a.commentEditor(c.Key("np-comment-editor"), a.comments, "歌曲评论", "写下你的评论…", "发表评论", func() {
+					a.publishComment(a.comments)
+				})
+			}
 		}
 	})
 }
@@ -1503,13 +1706,13 @@ func phoneQueueMode(c *ui.Context, icon *ui.SVG, label string, selected bool, ru
 func (a *app) phonePlayerOptions(c *ui.Context, tr *netease.Track) {
 	a.phoneTrackOptions(c, tr, 0, white, func() { a.phoneSheet = phoneSheetClosed }, func() {
 		if tr.ProgramID != 0 {
-			phoneOptionRow(c.Key("program"), "节目简介", iconPodcast, iconForward, white,
+			a.phoneOptionRow(c.Key("program"), "节目简介", iconPodcast, iconForward, white,
 				func() {
 					a.phoneSheet = phoneSheetClosed
-					a.openPhoneProgram(tr)
+					a.openPhoneProgramFrom(tr, a.phoneMenuAnchor, 14)
 				})
 		}
-		phoneOptionRow(c.Key("display"), "播放显示", iconSettings, iconForward, white,
+		a.phoneOptionRow(c.Key("display"), "播放显示", iconSettings, iconForward, white,
 			func() { a.phoneSheet = phoneSheetDisplay })
 		phoneOptionDivider(c.Key("track-actions"), white)
 	})
@@ -1526,12 +1729,12 @@ func (a *app) phoneTrackSheet(c *ui.Context) {
 	if a.nowPlaying {
 		fg = white
 	}
-	a.phoneBottomSheet(c, trackActionsTitle(tr), 420, a.nowPlaying, dismiss, nil, nil, func() {
+	a.phoneAnchoredPanel(c, "track-actions", trackActionsTitle(tr), 420, a.nowPlaying, dismiss, nil, func() {
 		a.phoneTrackOptions(c, tr, target.from, fg, dismiss, func() {
 			if tr.ProgramID != 0 {
-				phoneOptionRow(c.Key("program"), "节目简介", iconPodcast, iconForward, fg, func() {
+				a.phoneOptionRow(c.Key("program"), "节目简介", iconPodcast, iconForward, fg, func() {
 					dismiss()
-					a.openPhoneProgram(tr)
+					a.openPhoneProgramFrom(tr, a.phoneMenuAnchor, 14)
 				})
 			}
 		})
@@ -1553,14 +1756,14 @@ func (a *app) phoneTrackOptions(c *ui.Context, tr *netease.Track, pid int64, fg 
 				leading()
 			}
 			if tr.ProgramID == 0 && tr.LocalPath == "" && a.profile != nil {
-				phoneOptionRow(c.Key("playlist"), "添加到歌单…", iconPlus, iconForward, fg, func() {
+				a.phoneOptionRow(c.Key("playlist"), "添加到歌单…", iconPlus, iconForward, fg, func() {
 					dismiss()
 					a.phoneAddTo = &trackSelection{track: *tr, from: pid}
 				})
 			}
 			index := 0
 			a.songActions(tr, func(label string, disabled bool, run func()) {
-				phoneOptionRow(c.Key(index), label, nil, nil, fg, func() {
+				a.phoneOptionRow(c.Key(index), label, nil, nil, fg, func() {
 					dismiss()
 					run()
 				}).Disabled(disabled)
@@ -1571,7 +1774,7 @@ func (a *app) phoneTrackOptions(c *ui.Context, tr *netease.Track, pid int64, fg 
 			})
 			if tr.ProgramID == 0 && tr.LocalPath == "" && a.profile != nil && a.editable(pid) != nil {
 				phoneOptionDivider(c.Key("remove-divider"), fg)
-				phoneOptionRow(c.Key("remove"), "从歌单中移除", iconTrash, nil, fg, func() {
+				a.phoneOptionRow(c.Key("remove"), "从歌单中移除", iconTrash, nil, fg, func() {
 					dismiss()
 					a.removeFrom(pid, tr)
 				})
@@ -1589,7 +1792,7 @@ func (a *app) phoneDisplayOptions(c *ui.Context, song bool) {
 					pane  int
 					label string
 				}{{paneLyrics, "滚动歌词"}, {paneStage, "律动"}} {
-					phoneDisplayChoice(c.Key(choice.pane), choice.label, mode == choice.pane, func() {
+					a.phoneDisplayChoice(c.Key(choice.pane), choice.label, mode == choice.pane, func() {
 						a.phoneDetails = true
 						a.choosePane(choice.pane)
 						a.phoneSheet = phoneSheetClosed
@@ -1598,35 +1801,35 @@ func (a *app) phoneDisplayOptions(c *ui.Context, song bool) {
 				phoneOptionDivider(c.Key("lyric-options"), white)
 				if mode == paneStage {
 					for _, s := range stageStyles {
-						phoneDisplayChoice(c.Key(s.id), s.label, a.settings.StageStyle == s.id, func() {
+						a.phoneDisplayChoice(c.Key(s.id), s.label, a.settings.StageStyle == s.id, func() {
 							if a.settings.StageStyle != s.id {
 								a.settings.StageStyle = s.id
 								a.settings.save()
 							}
 						}).Role(ui.RoleRadio)
 					}
-					phoneDisplayChoice(c.Key("sparks"), "火花", a.settings.StageSparks, func() {
+					a.phoneDisplayChoice(c.Key("sparks"), "火花", a.settings.StageSparks, func() {
 						a.settings.StageSparks = !a.settings.StageSparks
 						a.settings.save()
 					})
 				} else {
-					phoneDisplayChoice(c.Key("blur"), "歌词模糊", a.settings.LyricsBlur, func() {
+					a.phoneDisplayChoice(c.Key("blur"), "歌词模糊", a.settings.LyricsBlur, func() {
 						a.settings.LyricsBlur = !a.settings.LyricsBlur
 						a.settings.save()
 					})
 				}
 				phoneOptionDivider(c.Key("cover-options"), white)
 			}
-			phoneDisplayChoice(c.Key("transition"), "封面过渡", a.settings.CoverTransition, func() {
+			a.phoneDisplayChoice(c.Key("transition"), "封面过渡", a.settings.CoverTransition, func() {
 				a.settings.CoverTransition = !a.settings.CoverTransition
 				a.settings.save()
 			})
 			phoneOptionDivider(c.Key("fx-options"), white)
-			phoneDisplayChoice(c.Key("smoke"), "进度条烟雾", a.settings.Smoke, func() {
+			a.phoneDisplayChoice(c.Key("smoke"), "进度条烟雾", a.settings.Smoke, func() {
 				a.settings.Smoke = !a.settings.Smoke
 				a.settings.save()
 			})
-			phoneDisplayChoice(c.Key("backdrop-motion"), "动态背景", a.settings.phoneBackdropMotion(), func() {
+			a.phoneDisplayChoice(c.Key("backdrop-motion"), "动态背景", a.settings.phoneBackdropMotion(), func() {
 				enable := !a.settings.phoneBackdropMotion()
 				a.settings.PhoneBackdropMotion = &enable
 				a.settings.save()
@@ -1635,23 +1838,21 @@ func (a *app) phoneDisplayOptions(c *ui.Context, song bool) {
 	})
 }
 
-func phoneDisplayChoice(c *ui.Context, label string, selected bool, run func()) ui.Element {
+func (a *app) phoneDisplayChoice(c *ui.Context, label string, selected bool, run func()) ui.Element {
 	var check *ui.SVG
 	if selected {
 		check = iconCheck
 	}
-	return phoneOptionRow(c, label, nil, check, white, func() {
+	return a.phoneOptionRow(c, label, nil, check, white, func() {
 		run()
 		mygo.Haptics.Selection()
 	}).Role(ui.RoleCheckBox).Checked(selected)
 }
 
-func phoneOptionRow(c *ui.Context, label string, icon, trailing *ui.SVG, fg ui.Color, run func()) ui.Element {
-	row := ui.ButtonBase(c).MinHeight(48).Padding(0, 11).Gap(12).Radius(9).AlignItems(ui.Center).
+func (a *app) phoneOptionRow(c *ui.Context, label string, icon, trailing *ui.SVG, fg ui.Color, run func()) ui.Element {
+	row := ui.ButtonBase(c).MinHeight(46).Padding(0, 11).Gap(12).Radius(14).AlignItems(ui.Center).
 		Label(label).OnClick(run)
-	if row.Pressed() || row.Hovered() {
-		row.Background(fg.Alpha(0.08))
-	}
+	a.decoratePhonePanelRow(c, row, fg)
 	row.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(19, 19).TextColor(fg.Alpha(0.8))
@@ -1694,9 +1895,9 @@ func (a *app) phoneBottomSheetKeyed(c *ui.Context, dragKey, title string, height
 		headerHeight = 46
 	}
 	p := a.pal
-	bg, fg := p.bg, p.text
+	fg := p.text
 	if playbackColors {
-		bg, fg = ui.Hex("#252528"), white
+		fg = white
 	}
 	if a.phoneSheetDrags == nil {
 		a.phoneSheetDrags = make(map[string]*phoneSheetDrag)
@@ -1745,10 +1946,12 @@ func (a *app) phoneBottomSheetKeyed(c *ui.Context, dragKey, title string, height
 			dismiss()
 			return
 		}
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.48*max(0, 1-shown/total)))
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.42*max(0, 1-shown/total)))
 		panel.Absolute().Bottom(0).Left(left+(room-panelWidth)/2).Width(panelWidth).
 			Height(contentHeight+bottom).Padding(0, 0, bottom, 0).
-			Radius(26, 26, 0, 0).Clip().Background(bg).TextColor(fg).Label(title)
+			Radius(28, 28, 0, 0).Clip().
+			Material(liquidGlass{Kind: glassSheet, OnDark: playbackColors}).
+			TextColor(fg).Label(title)
 		ui.Box(c).Height(11).Shrink(0).Center().Children(func() {
 			ui.Box(c).Size(36, 5).Radius(2.5).Background(fg.Alpha(0.25)).Margin(6, 0, 0, 0)
 		})
@@ -1798,23 +2001,31 @@ func (a *app) phonePlaylistPicker(c *ui.Context) {
 		return
 	}
 	dismiss := func() { a.phoneAddTo = nil }
-	a.phoneBottomSheet(c, "添加到歌单", 0, a.nowPlaying, dismiss, nil, nil, func() {
+	fg := a.pal.text
+	if a.nowPlaying {
+		fg = white
+	}
+	a.phoneAnchoredPanel(c, "playlist-picker", "添加到歌单", 400, a.nowPlaying, dismiss, nil, func() {
 		ui.Scroll(c.Key("destinations")).Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).Gap(3).Children(func() {
-				ui.ButtonBase(c.Key("new")).Height(48).PaddingX(10).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
+				newBtn := ui.ButtonBase(c.Key("new")).Height(46).PaddingX(10).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 					Label("新建歌单").OnClick(func() {
 					dismiss()
 					a.newPlaylist(&pick.track)
-				}).Children(func() {
+				})
+				a.decoratePhonePanelRow(c, newBtn, fg)
+				newBtn.Children(func() {
 					ui.Box(c).Size(32, 32).Center().Children(func() { ui.Icon(c, iconPlus).Size(20, 20) })
 					ui.Text(c, "新建歌单").FontSize(15)
 				})
 				for _, pl := range a.playlistDestinations(pick.from) {
-					ui.ButtonBase(c.Key(pl.ID)).Height(48).PaddingX(10).Gap(10).AlignItems(ui.Center).
+					row := ui.ButtonBase(c.Key(pl.ID)).Height(46).PaddingX(10).Gap(10).AlignItems(ui.Center).
 						Label("添加到 " + pl.Name).OnClick(func() {
 						dismiss()
 						a.addTo(pl.ID, &pick.track)
-					}).Children(func() {
+					})
+					a.decoratePhonePanelRow(c, row, fg)
+					row.Children(func() {
 						a.cover(c, pl.Cover(), 80, 32, 5)
 						ui.Text(c, pl.Name).Grow(1).MinWidth(0).FontSize(15).SingleLine()
 					})
@@ -1848,7 +2059,8 @@ func (a *app) phoneCoverQueue(c *ui.Context) {
 					}
 				})
 				button.Children(func() {
-					cover := ui.Box(c).AspectRatio(1).Radius(8)
+					cover := ui.Box(c.Key("q-cov")).AspectRatio(1).Radius(8)
+					a.phoneQueueCover(cover, index)
 					if playing {
 						cover.Border(2, a.pal.accent)
 					}

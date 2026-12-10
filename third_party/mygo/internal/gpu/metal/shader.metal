@@ -786,6 +786,21 @@ vertex PassVSOut passVS(uint vid [[vertex_id]]) {
 fragment float4 down(PassVSOut v [[stage_in]], texture2d<float> src [[texture(0)]],
 					 constant Pass &p [[buffer(0)]]) {
 	int2 o = p.origin + int2(v.pos.xy) * p.down;
+	if (p.mode == 0 && p.down >= 2 && (p.down & 1) == 0 && o.x >= p.shift.x && o.y >= p.shift.y &&
+		o.x + p.down - 1 <= p.limit.x && o.y + p.down - 1 <= p.limit.y) {
+		// Each bilinear sample at the corner of a 2x2 block averages 4 texels
+		// in hardware, cutting texture reads 4x with identical results.
+		constexpr sampler linearSamp(coord::pixel, filter::linear, address::clamp_to_edge);
+		float2 base = float2(o - p.shift) + 1.0f;
+		float4 c = float4(0.0f);
+		for (int y = 0; y < p.down; y += 2) {
+			for (int x = 0; x < p.down; x += 2) {
+				c += src.sample(linearSamp, base + float2(float(x), float(y)));
+			}
+		}
+		int halfDown = p.down >> 1;
+		return c * (1.0f / float(halfDown * halfDown));
+	}
 	float4 c = float4(0.0f);
 	for (int y = 0; y < p.down; y++) {
 		for (int x = 0; x < p.down; x++) {
@@ -804,17 +819,62 @@ fragment float4 down(PassVSOut v [[stage_in]], texture2d<float> src [[texture(0)
 fragment float4 blur(PassVSOut v [[stage_in]], texture2d<float> src [[texture(0)]],
 					 constant Pass &p [[buffer(0)]]) {
 	int2 at = int2(v.pos.xy);
-	float4 c = float4(0.0f);
-	float sum = 0.0f;
-	for (int o = -p.radius; o <= p.radius; o++) {
-		float x = float(o);
-		float w = p.sigma > 0.0f ? exp(-(x * x) / (2.0f * p.sigma * p.sigma)) : 1.0f;
-		int2 q = at + p.dir * o;
-		sum += w;
-		if ((p.mode & 1) != 0 && (any(q < int2(0)) || any(q > p.limit))) {
-			continue;
+	if (p.radius <= 0) {
+		return src.read(uint2(clamp(at, int2(0), p.limit)));
+	}
+	// Incremental Gaussian recurrence computes exp(-o^2/(2*sigma^2)) with two
+	// multiplies per step instead of a transcendental exp() per tap.
+	float d0 = p.sigma > 0.0f ? exp(-1.0f / (2.0f * p.sigma * p.sigma)) : 1.0f;
+	float d1 = d0 * d0;
+	float4 c = src.read(uint2(clamp(at, int2(0), p.limit)));
+	float sum = 1.0f;
+	float w = 1.0f;
+	float f = d0;
+	if ((p.mode & 1) == 0) {
+		// Pair adjacent taps into single hardware linear samples, halving
+		// texture fetches across every texel (interior and clamped edge alike).
+		// Clamping the sample coordinate to [0.5, limit + 0.5] matches per-tap
+		// integer clamping identically because paired offsets are consecutive
+		// integers: either both lie in [0, limit] or both clamp to the same end.
+		constexpr sampler linearSamp(coord::pixel, filter::linear, address::clamp_to_edge);
+		float2 center = float2(at) + 0.5f;
+		float2 dirF = float2(p.dir);
+		float2 minC = float2(0.5f);
+		float2 maxC = float2(p.limit) + 0.5f;
+		int o = 1;
+		for (; o + 1 <= p.radius; o += 2) {
+			float w1 = w * f;
+			f *= d1;
+			float w2 = w1 * f;
+			f *= d1;
+			w = w2;
+			float wt = w1 + w2;
+			float off = float(o) + w2 / wt;
+			float2 qp = clamp(center + dirF * off, minC, maxC);
+			float2 qn = clamp(center - dirF * off, minC, maxC);
+			c += (src.sample(linearSamp, qp) + src.sample(linearSamp, qn)) * wt;
+			sum += 2.0f * wt;
 		}
-		c += src.read(uint2(clamp(q, int2(0), p.limit))) * w;
+		if (o <= p.radius) {
+			w *= f;
+			c += (src.read(uint2(clamp(at + p.dir * o, int2(0), p.limit))) +
+				  src.read(uint2(clamp(at - p.dir * o, int2(0), p.limit)))) * w;
+			sum += 2.0f * w;
+		}
+		return c / sum;
+	}
+	for (int o = 1; o <= p.radius; o++) {
+		w *= f;
+		f *= d1;
+		sum += 2.0f * w;
+		int2 qp = at + p.dir * o;
+		int2 qn = at - p.dir * o;
+		if (all(qp >= int2(0)) && all(qp <= p.limit)) {
+			c += src.read(uint2(qp)) * w;
+		}
+		if (all(qn >= int2(0)) && all(qn <= p.limit)) {
+			c += src.read(uint2(qn)) * w;
+		}
 	}
 	return c / sum;
 }

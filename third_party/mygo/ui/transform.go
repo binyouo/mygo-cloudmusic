@@ -329,13 +329,18 @@ func finiteTransform(v ...float32) {
 }
 
 func (e *node) transformAt(x, y float32) scene.Affine {
+	if !e.transform.set() && e.translatePct == [2]float32{} && !e.poseM.Set {
+		return scene.Affine{}
+	}
 	// Its pose (AnimatePose) acts after its own transform, which ends
 	// with its TranslatePercent.
 	m := e.transform.flat()
 	if p := e.translatePct; p != [2]float32{} {
 		m = scene.Translation(p[0]/100*e.w, p[1]/100*e.h).Mul(m)
 	}
-	m = e.poseM.Mul(m)
+	if e.poseM.Set {
+		m = e.poseM.Mul(m)
+	}
 	if !m.Set {
 		return scene.Affine{}
 	}
@@ -347,8 +352,16 @@ func (e *node) transformAt(x, y float32) scene.Affine {
 	return scene.Translation(x, y).Mul(m).Mul(scene.Translation(-x, -y))
 }
 
-func (e *node) visualRect(r Rect) Rect { return transformRect(e.world, r) }
+func (e *node) visualRect(r Rect) Rect {
+	if !e.world.Set {
+		return r
+	}
+	return transformRect(e.world, r)
+}
 func transformRect(m scene.Affine, r Rect) Rect {
+	if !m.Set {
+		return r
+	}
 	b := m.Bounds(scene.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H})
 	return Rect{b.X, b.Y, b.W, b.H}
 }

@@ -62,13 +62,17 @@ func phoneIslandSpec(c *ui.Context) (compact, expanded islandBox, ok bool) {
 	return compact, expanded, true
 }
 
-var islandSpring = ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.25}
+var islandSpring = ui.SpringOptions{Duration: 460 * time.Millisecond, Bounce: 0.14}
 
 // phoneIsland is the capsule at the top of the phone's pages: it rests on
 // the screen's cutout with the cover, the track's name and the music's
-// levels, and grows into mini controls on a tap.
+// levels, and grows into mini controls on a tap, moving cover and title
+// continuously without duplicate cross-fading nodes.
 func (a *app) phoneIsland(c *ui.Context, tr *netease.Track) {
 	if tr == nil {
+		return
+	}
+	if top, _, _, _ := phoneSafeArea(c); top < 38 && a.phoneHeaderInFlow() {
 		return
 	}
 	compact, expanded, ok := phoneIslandSpec(c)
@@ -79,56 +83,83 @@ func (a *app) phoneIsland(c *ui.Context, tr *netease.Track) {
 	if a.phoneIslandOpen {
 		target = 1
 	} else {
-		// The scrub lets go of a drag the closing capsule cut short.
 		a.phoneIslandScrub = scrubState{}
 	}
 	capsule := ui.Box(c.Key("phone-island"))
 	t := capsule.AnimateTo("open", target, ui.Animation{Spring: islandSpring})
+	k := clamp01(t)
 	w := compact.w + (expanded.w-compact.w)*t
 	h := compact.h + (expanded.h-compact.h)*t
 	x := compact.x + (expanded.x-compact.x)*t
 	y := compact.y + (expanded.y-compact.y)*t
 	capsule.Absolute().Top(y).Left(x).Width(w).Height(h).Radius(min(h/2, 36)).Clip().
 		Background(ui.RGB(0, 0, 0)).TextColor(white).
-		Shadow(0, 12, 30, -12, ui.RGBA(0, 0, 0, 0.4*t)).
+		Shadow(0, 12, 30, -12, ui.RGBA(0, 0, 0, 0.4*k)).
 		Label("播放灵动岛").Role(ui.RoleToggleButton).Checked(a.phoneIslandOpen).
 		OnClick(func() {
 			a.phoneIslandOpen = !a.phoneIslandOpen
 			mygo.Haptics.Selection()
 		})
 	capsule.Children(func() {
-		a.phoneIslandCompact(c, tr, compact.h, t)
-		if t > 0.05 {
-			a.phoneIslandExpanded(c, tr, t)
+		// Shared cover & single-line title move and scale continuously from compact to expanded.
+		art := a.art.get(netease.Sized(tr.Album.PicURL, 200), false)
+		if art == nil {
+			art = a.art.get(netease.Sized(tr.Album.PicURL, 96), false)
 		}
-	})
-}
+		covSize := lerp(28, 40, k)
+		covRad := lerp(8, 10, k)
+		headPadX := lerp(14, 18, k)
+		headTop := lerp((compact.h-covSize)*0.5, 13, k)
 
-// phoneIslandCompact is the capsule's resting face, which fades as it
-// grows: the cover, the track's name and a strip of the music's levels.
-func (a *app) phoneIslandCompact(c *ui.Context, tr *netease.Track, h, open float32) {
-	shown := max(0, 1-open*1.5)
-	if shown < 0.02 {
-		return
-	}
-	art := a.art.get(netease.Sized(tr.Album.PicURL, 96), false)
-	ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(h).PaddingX(14).Gap(10).
-		AlignItems(ui.Center).Opacity(shown).Children(func() {
-		cov := ui.Box(c).Size(28, 28).Radius(8).Shrink(0)
-		in := artIn(cov, bitmap(art))
-		if in < 1 {
-			cov.Background(white.Alpha(0.12))
+		headRow := ui.Row(c.Key("island-head")).Absolute().Top(headTop).Left(headPadX).Right(headPadX).
+			Height(covSize).Gap(10).AlignItems(ui.Center)
+		if k <= 0.5 {
+			headRow.PassThrough()
 		}
-		cov.Children(func() { artImage(c, bitmap(art), 8, in) })
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, tr.Name).FontSize(12).FontWeight(600).SingleLine()
-			sub := a.phonePlaybackStatus(tr)
-			if sub == "" {
-				sub = tr.ArtistNames()
+		headRow.Children(func() {
+			openLead := ui.ButtonBase(c.Key("island-open")).Grow(1).MinWidth(0).Height(covSize).Gap(10).
+				AlignItems(ui.Center).Justify(ui.Start).Label("灵动岛：打开正在播放").
+				IgnoreInput(k < 0.85).AccessHidden(k < 0.85).OnClick(a.phoneIslandNowPlaying)
+			if k >= 0.85 {
+				phonePressScale(c, openLead, 0.98)
 			}
-			ui.Text(c, sub).FontSize(10).TextColor(white.Alpha(0.55)).SingleLine()
+			openLead.Children(func() {
+				cov := ui.Box(c).Size(covSize, covSize).Radius(covRad).Shrink(0)
+				in := artIn(cov, bitmap(art))
+				if in < 1 {
+					cov.Background(white.Alpha(0.12))
+				}
+				cov.Children(func() { artImage(c, bitmap(art), covRad, in) })
+				titleSc := lerp(12.0/15.0, 1.0, k)
+				subSc := lerp(10.0/12.0, 1.0, k)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(lerp(1, 2, k)).Children(func() {
+					ui.Text(c, tr.Name).FontSize(15).FontWeight(700).SingleLine().
+						TransformOrigin(0, 0.5).Scale(titleSc, titleSc)
+					sub := a.phonePlaybackStatus(tr)
+					if sub == "" {
+						sub = tr.ArtistNames()
+					}
+					ui.Text(c, sub).FontSize(12).TextColor(white.Alpha(lerp(0.55, 0.60, k))).SingleLine().
+						TransformOrigin(0, 0.5).Scale(subSc, subSc)
+				})
+			})
+			// Start-only level bars fade out in first 30%; end-only like button fades in after 50%.
+			if lvlAlpha := 1 - smoothstep(0, 0.30, k); lvlAlpha > 0.02 {
+				ui.Box(c).Opacity(lvlAlpha).IgnoreInput(true).Children(func() {
+					a.phoneIslandLevels(c, 18, 26, 4)
+				})
+			}
+			if likeAlpha := smoothstep(0.50, 0.95, k); likeAlpha > 0.02 {
+				ui.Box(c).Size(34, 34).Center().Shrink(0).Opacity(likeAlpha).IgnoreInput(likeAlpha < 0.95).Children(func() {
+					a.likeButton(c.Key("island-like"), tr, 16, white.Alpha(0.6))
+				})
+			}
 		})
-		a.phoneIslandLevels(c, 18, 26, 4)
+
+		// End-only scrubber and transport fade in once 50% of expansion completes.
+		if shown := smoothstep(0.48, 0.98, k); shown > 0.02 {
+			a.phoneIslandExpandedControls(c, tr, shown)
+		}
 	})
 }
 
@@ -140,48 +171,17 @@ func (a *app) phoneIslandLevels(c *ui.Context, w, h float32, n int) {
 		a.phoneIslandBars.step(p.Now(), lv, live)
 		drawBars(p, r, &a.phoneIslandBars, n, white.Alpha(0.85), 2)
 		if live || a.phoneIslandBars.group(0, player.Bands) > 0.01 {
-			p.AnimationFrame()
+			p.AnimationFrameRate(30)
 		}
 	})
 }
 
-// phoneIslandExpanded is the capsule opened into mini controls: the
-// cover and track, a scrubber with its times, and transport.
-func (a *app) phoneIslandExpanded(c *ui.Context, tr *netease.Track, open float32) {
-	shown := max(0, min(1, open*1.6-0.35))
-	if shown < 0.02 {
-		return
-	}
+func (a *app) phoneIslandExpandedControls(c *ui.Context, _ *netease.Track, shown float32) {
 	pl := a.pl
-	art := a.art.get(netease.Sized(tr.Album.PicURL, 200), false)
 	a.tickTimes(c)
-	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Clip().
-		Padding(12, 18, 10, 18).Gap(6).Opacity(shown).IgnoreInput(shown < 0.98).
+	ui.Column(c).Absolute().Top(60).Left(0).Right(0).Bottom(0).Clip().
+		Padding(0, 18, 10, 18).Gap(6).Opacity(shown).IgnoreInput(shown < 0.95).
 		TextColor(white).Children(func() {
-		ui.Row(c).Height(42).AlignItems(ui.Center).Gap(10).Children(func() {
-			openButton := ui.ButtonBase(c.Key("island-open")).Grow(1).MinWidth(0).Height(42).Gap(10).
-				AlignItems(ui.Center).Justify(ui.Start).Label("灵动岛：打开正在播放").OnClick(a.phoneIslandNowPlaying)
-			phonePressScale(c, openButton, 0.98)
-			openButton.Children(func() {
-				cov := ui.Box(c).Size(40, 40).Radius(10).Shrink(0)
-				in := artIn(cov, bitmap(art))
-				if in < 1 {
-					cov.Background(white.Alpha(0.12))
-				}
-				cov.Children(func() { artImage(c, bitmap(art), 10, in) })
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, tr.Name).FontSize(15).FontWeight(700).SingleLine()
-					if status := a.phonePlaybackStatus(tr); status != "" {
-						ui.Text(c, status).FontSize(12).TextColor(white.Alpha(0.6)).SingleLine()
-					} else {
-						ui.Text(c, tr.ArtistNames()).FontSize(12).TextColor(white.Alpha(0.6)).SingleLine()
-					}
-				})
-			})
-			ui.Box(c).Size(34, 34).Center().Shrink(0).Children(func() {
-				a.likeButton(c.Key("island-like"), tr, 16, white.Alpha(0.6))
-			})
-		})
 		position := pl.Position()
 		if a.phoneIslandScrub.active {
 			position = secs(a.phoneIslandScrub.v)

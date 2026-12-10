@@ -46,12 +46,24 @@ func (a *app) columns(c *ui.Context, min float32) int {
 
 func (a *app) heading(c *ui.Context, title, sub string) {
 	if a.phone {
-		// Apple's large title, its descriptor over it.
+		// Apple's large title, its descriptor over it: when phoneNavBar owns
+		// the single scroll-collapsing title node, reserve its slot in flow and
+		// fade the start-only descriptor out in the first ~30% of scroll.
+		_, _, _, unified := a.phoneCollapsingLargeTitle(c, 0)
+		scrollY := a.ps().Y
 		ui.Column(c).Gap(2).Margin(0, 0, 14, 0).Children(func() {
 			if sub != "" {
-				ui.Text(c, sub).FontSize(13).FontWeight(600).TextColor(a.pal.muted)
+				subAlpha := float32(1)
+				if unified {
+					subAlpha = 1 - clamp01(scrollY/18)
+				}
+				ui.Text(c, sub).FontSize(13).FontWeight(600).TextColor(a.pal.muted).Opacity(subAlpha)
 			}
-			ui.Text(c, title).FontSize(34).FontWeight(800).LetterSpacing(-0.6)
+			if unified {
+				a.phoneLargeTitleSpacer(c, 34, 0)
+			} else {
+				ui.Text(c, title).FontSize(34).FontWeight(800).LetterSpacing(-0.6)
+			}
 		})
 		return
 	}
@@ -65,6 +77,12 @@ func (a *app) heading(c *ui.Context, title, sub string) {
 
 // largeTitle is a phone page's heading where it has no descriptor.
 func (a *app) largeTitle(c *ui.Context, title string) {
+	if a.phone {
+		if _, _, _, unified := a.phoneCollapsingLargeTitle(c, 0); unified {
+			a.phoneLargeTitleSpacer(c, 34, 14)
+			return
+		}
+	}
 	ui.Text(c, title).FontSize(34).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
 }
 
@@ -84,44 +102,84 @@ func (a *app) homePage(c *ui.Context) {
 	}
 	now := c.Now()
 	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("home")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
-		a.startMark(c)
-		defer a.endMark(c)
-		hello := greeting(now)
-		if a.profile != nil {
-			hello += "，" + a.profile.Nickname
-		}
-		a.heading(c, hello, fmt.Sprintf("%d月%d日 %s", now.Month(), now.Day(), weekday(now)))
-		if loading {
+	if loading {
+		ui.Scroll(c.Key("home")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			hello := greeting(now)
+			if a.profile != nil {
+				hello += "，" + a.profile.Nickname
+			}
+			a.heading(c, hello, fmt.Sprintf("%d月%d日 %s", now.Month(), now.Day(), weekday(now)))
 			a.homeSkeleton(c, a.pageShimmer(c))
-			return
+		})
+		return
+	}
+	a.underTop, a.underBottom = true, true
+	cardCols := a.columns(c, 168)
+	rec := a.recPlaylists[:min(len(a.recPlaylists), cardCols*2)]
+	recRows := (len(rec) + cardCols - 1) / cardCols
+	featRows := (len(a.featured) + cardCols - 1) / cardCols
+	// Rows: [0]=header+daily, [rec hdr+rows], [official hdr+grid], [feat hdr+rows].
+	recHdr := -1
+	next := 1
+	if len(rec) > 0 {
+		recHdr = next
+		next += 1 + recRows
+	}
+	offRow := next
+	next++
+	featHdr := next
+	total := next + 1 + featRows
+	ui.List(c.Key("home"), a.ls(), total, func(row int) {
+		if row == total-1 {
+			defer a.endMark(c)
 		}
-		a.dailyCard(c, now)
-
-		if len(a.recPlaylists) > 0 {
-			a.section(c, "今日为你推荐")
-			ui.Grid(c).Columns(a.columns(c, 168)).GapX(20).GapY(28).Children(func() {
-				for i := range a.recPlaylists[:min(len(a.recPlaylists), a.columns(c, 168)*2)] {
-					a.playlistCard(c.Key(a.recPlaylists[i].ID), &a.recPlaylists[i])
+		switch {
+		case row == 0:
+			ui.Column(c).Children(func() {
+				a.startMark(c)
+				hello := greeting(now)
+				if a.profile != nil {
+					hello += "，" + a.profile.Nickname
 				}
+				a.heading(c, hello, fmt.Sprintf("%d月%d日 %s", now.Month(), now.Day(), weekday(now)))
+				a.dailyCard(c, now)
 			})
+		case recHdr >= 0 && row == recHdr:
+			a.section(c, "今日为你推荐")
+		case recHdr >= 0 && row > recHdr && row <= recHdr+recRows:
+			ri := row - recHdr - 1
+			a.playlistGridRow(c, cardCols, rec[ri*cardCols:min((ri+1)*cardCols, len(rec))], ri < recRows-1)
+		case row == offRow:
+			ui.Column(c).Children(func() {
+				a.section(c, "官方榜单")
+				official := a.charts[:min(4, len(a.charts))]
+				cols := min(4, a.columns(c, 260))
+				ui.Grid(c).Columns(cols).Gap(20).Children(func() {
+					for i := range official {
+						a.chartCard(c.Key(official[i].ID), &official[i])
+					}
+				})
+			})
+		case row == featHdr:
+			a.section(c, "推荐歌单")
+		default:
+			fi := row - featHdr - 1
+			a.playlistGridRow(c, cardCols, a.featured[fi*cardCols:min((fi+1)*cardCols, len(a.featured))], fi < featRows-1)
 		}
+	}).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0)
+}
 
-		a.section(c, "官方榜单")
-		official := a.charts[:min(4, len(a.charts))]
-		cols := min(4, a.columns(c, 260))
-		ui.Grid(c).Columns(cols).Gap(20).Children(func() {
-			for i := range official {
-				a.chartCard(c.Key(official[i].ID), &official[i])
-			}
-		})
-
-		a.section(c, "推荐歌单")
-		ui.Grid(c).Columns(a.columns(c, 168)).GapX(20).GapY(28).Children(func() {
-			for i := range a.featured {
-				a.playlistCard(c.Key(a.featured[i].ID), &a.featured[i])
-			}
-		})
+func (a *app) playlistGridRow(c *ui.Context, cols int, items []netease.Playlist, gapBottom bool) {
+	g := ui.Grid(c).Columns(cols).GapX(20)
+	if gapBottom {
+		g.Padding(0, 0, 28, 0)
+	}
+	g.Children(func() {
+		for i := range items {
+			a.playlistCard(c.Key(items[i].ID), &items[i])
+		}
 	})
 }
 
@@ -136,41 +194,78 @@ func (a *app) chartsPage(c *ui.Context) {
 		return
 	}
 	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("charts")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
-		a.startMark(c)
-		defer a.endMark(c)
-		a.heading(c, "排行榜", "每日更新")
-		if loading {
-			s := a.pageShimmer(c)
-			a.chartCardsSkeleton(c, s)
-			a.section(c, "全部榜单")
-			a.playlistCardsSkeleton(c, s, a.columns(c, 150)*2, 150, true)
-			return
-		}
-		official := a.charts[:min(4, len(a.charts))]
-		cols := min(4, a.columns(c, 260))
-		ui.Grid(c).Columns(cols).Gap(20).Children(func() {
-			for i := range official {
-				a.chartCard(c.Key(official[i].ID), &official[i])
+	if a.phone || loading {
+		ui.Scroll(c.Key("charts")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+			a.startMark(c)
+			defer a.endMark(c)
+			a.heading(c, "排行榜", "每日更新")
+			if loading {
+				s := a.pageShimmer(c)
+				a.chartCardsSkeleton(c, s)
+				a.section(c, "全部榜单")
+				a.playlistCardsSkeleton(c, s, a.columns(c, 150)*2, 150, true)
+				return
 			}
-		})
-		if len(a.charts) > 4 {
-			a.section(c, "全部榜单")
-			rest := a.charts[4:]
-			ui.Grid(c).Columns(a.columns(c, 150)).GapX(20).GapY(28).Children(func() {
-				for i := range rest {
-					a.playlistCard(c.Key(rest[i].ID), &rest[i])
+			official := a.charts[:min(4, len(a.charts))]
+			cols := min(4, a.columns(c, 260))
+			ui.Grid(c).Columns(cols).Gap(20).Children(func() {
+				for i := range official {
+					a.chartCard(c.Key(official[i].ID), &official[i])
 				}
 			})
+			if len(a.charts) > 4 {
+				a.section(c, "全部榜单")
+				rest := a.charts[4:]
+				ui.Grid(c).Columns(a.columns(c, 150)).GapX(20).GapY(28).Children(func() {
+					for i := range rest {
+						a.playlistCard(c.Key(rest[i].ID), &rest[i])
+					}
+				})
+			}
+		})
+		return
+	}
+	a.underTop, a.underBottom = true, true
+	var rest []netease.Playlist
+	if len(a.charts) > 4 {
+		rest = a.charts[4:]
+	}
+	gridCols := a.columns(c, 150)
+	gridRows := (len(rest) + gridCols - 1) / gridCols
+	total := 1 + gridRows
+	ui.List(c.Key("charts"), a.ls(), total, func(row int) {
+		if row == total-1 {
+			defer a.endMark(c)
 		}
-	})
+		if row == 0 {
+			ui.Column(c).Children(func() {
+				a.startMark(c)
+				a.heading(c, "排行榜", "每日更新")
+				official := a.charts[:min(4, len(a.charts))]
+				cols := min(4, a.columns(c, 260))
+				ui.Grid(c).Columns(cols).Gap(20).Children(func() {
+					for i := range official {
+						a.chartCard(c.Key(official[i].ID), &official[i])
+					}
+				})
+				if len(rest) > 0 {
+					a.section(c, "全部榜单")
+				}
+			})
+			return
+		}
+		ri := row - 1
+		a.playlistGridRow(c, gridCols, rest[ri*gridCols:min((ri+1)*gridCols, len(rest))], ri < gridRows-1)
+	}).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0)
 }
 
 // playlistCard is a square cover with the playlist's name below: it lifts
 // under the pointer, where a play button shows on it.
 func (a *app) playlistCard(c *ui.Context, pl *netease.Playlist) {
+	target := route{page: pagePlaylist, id: pl.ID}
+	a.phoneNextCoverRoute = target
 	if a.coverCard(c, pl.Name, pl.Cover(), pl.PlayCount, pl.UpdateFreq, func() { a.loadPlaylist(pl.ID, true) }) {
-		a.open(route{page: pagePlaylist, id: pl.ID})
+		a.open(target)
 	}
 }
 
@@ -179,6 +274,8 @@ func (a *app) playlistCard(c *ui.Context, pl *netease.Playlist) {
 // button on the cover calls play; it reports whether the rest was clicked.
 func (a *app) coverCard(c *ui.Context, name, cover string, playCount float64, sub string, play func()) bool {
 	p := a.pal
+	matchRoute := a.phoneNextCoverRoute
+	a.phoneNextCoverRoute = route{}
 	// From the top: a grid stretches the cards of a row as tall as the
 	// tallest, whose name or line under it takes two lines.
 	card := ui.ButtonBase(c).Column().Gap(10).AlignItems(ui.Stretch).Justify(ui.Start).FocusRing(false).Label(name)
@@ -187,7 +284,10 @@ func (a *app) coverCard(c *ui.Context, name, cover string, playCount float64, su
 		phonePressScale(c, card, 0.97)
 	}
 	card.Children(func() {
-		art := ui.Box(c).AspectRatio(1).Radius(10)
+		art := ui.Box(c.Key("card-art")).AspectRatio(1).Radius(10)
+		if a.phone && matchRoute != (route{}) {
+			a.phoneNavArt(art, matchRoute)
+		}
 		lift := ui.Pose{}
 		if hovered {
 			lift = ui.Pose{Y: -3}
@@ -206,10 +306,19 @@ func (a *app) coverCard(c *ui.Context, name, cover string, playCount float64, su
 				})
 			}
 			if !a.phone {
-				a.coverPlayButton(c, hovered, play)
+				playUntil := ui.Local(art, "play-until", func() time.Time { return time.Time{} })
+				if hovered {
+					*playUntil = c.Now().Add(400 * time.Millisecond)
+				}
+				if hovered || c.Now().Before(*playUntil) {
+					a.coverPlayButton(c, hovered, play)
+				}
 			}
 		})
-		ui.Text(c, name).FontSize(13).FontWeight(500).MaxLines(2).LineHeight(1.35)
+		title := ui.Text(c.Key("card-name"), name).FontSize(13).FontWeight(500).MaxLines(2).LineHeight(1.35)
+		if a.phone && matchRoute != (route{}) {
+			a.phoneNavTitle(title, matchRoute)
+		}
 		if sub != "" {
 			ui.Text(c, sub).FontSize(12).TextColor(p.muted).SingleLine().Margin(-6, 0, 0, 0)
 		}
@@ -254,9 +363,11 @@ func (a *app) coverPlayButton(c *ui.Context, shown bool, play func()) {
 // chartCard shows a chart with its top three songs beside its cover.
 func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
 	p := a.pal
+	target := route{page: pagePlaylist, id: pl.ID}
 	card := ui.ButtonBase(c).Gap(14).Padding(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(pl.Name)
 	hovered := card.Hovered()
 	if a.phone {
+		a.phoneCardFrame(card, target)
 		phonePressScale(c, card, 0.97)
 	}
 	bg := p.hover
@@ -265,12 +376,19 @@ func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
 	}
 	card.Background(card.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond}))
 	card.Children(func() {
-		ui.Box(c).Size(84, 84).Radius(9).Shadow(0, 3, 10, -2, p.cardShade).Children(func() {
+		cov := ui.Box(c.Key("chart-cov")).Size(84, 84).Radius(9).Shadow(0, 3, 10, -2, p.cardShade)
+		if a.phone {
+			a.phoneNavArt(cov, target)
+		}
+		cov.Children(func() {
 			a.coverFill(c, pl.Cover(), 200, 9)
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Baseline).Children(func() {
-				ui.Text(c, pl.Name).FontSize(14).FontWeight(700).SingleLine()
+				title := ui.Text(c.Key("chart-name"), pl.Name).FontSize(14).FontWeight(700).SingleLine()
+				if a.phone {
+					a.phoneNavTitle(title, target)
+				}
 				ui.Text(c, pl.UpdateFreq).FontSize(11).TextColor(p.faint).SingleLine()
 			})
 			for i, line := range pl.Preview {
@@ -440,12 +558,41 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 	}
 	rows := count + 1 + len(footer)
 	listState := a.ls()
+	if a.phone {
+		listState.MoveAnimation = &phoneReflowAnim
+		hasFooter := len(footer) > 0
+		listState.Key = func(row int) any {
+			if row == 0 {
+				return "track-head"
+			}
+			if hasFooter && row == rows-1 {
+				return "track-foot"
+			}
+			idx := row - 1
+			if idx < 0 || idx >= count {
+				return row
+			}
+			orig := idx
+			if indices != nil {
+				orig = indices[idx]
+			}
+			if orig >= 0 && orig < len(tracks) && tracks[orig].ID != 0 {
+				return tracks[orig].ID
+			}
+			return orig
+		}
+	}
 	listState.Reorder, listState.ReorderFrom = nil, nil
 	if pid != 0 && a.canReorderPlaylist(a.playlists[pid], indices) {
 		// A sort session moves only the song chosen; outside one, a drag
 		// writes its order at once, as the desktop list always has.
+		// Strictly exclude row 0 (the playlist header/background) and footer
+		// rows so only actual song rows can ever start a reorder drag.
 		if !a.sortingFor(pid) {
 			listState.Reorder = func(rows []int, to int) { a.reorderPlaylistRows(pid, rows, to, count) }
+			listState.ReorderFrom = func(row int) bool {
+				return row >= 1 && row <= count
+			}
 		} else if a.sorting.track != 0 && !a.sorting.sending {
 			selected := a.sorting.track
 			listState.Reorder = func(rows []int, to int) { a.reorderPlaylistRows(pid, rows, to, count) }
@@ -572,15 +719,18 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 				if playing || selected {
 					name = p.accent
 				}
-				spans := []ui.Span{{Text: tr.Name, Weight: 500, Color: name}}
-				if len(tr.Alias) > 0 {
-					spans = append(spans, ui.Span{Text: "（" + tr.Alias[0] + "）", Color: p.faint})
-				}
 				nameSize, artistSize := float32(14), float32(12.5)
 				if a.phone {
 					nameSize, artistSize = 16, 12
 				}
-				ui.RichText(c, spans...).FontSize(nameSize).SingleLine()
+				if len(tr.Alias) == 0 {
+					ui.Text(c, tr.Name).FontSize(nameSize).FontWeight(500).TextColor(name).SingleLine()
+				} else {
+					ui.RichText(c,
+						ui.Span{Text: tr.Name, Weight: 500, Color: name},
+						ui.Span{Text: "（" + tr.Alias[0] + "）", Color: p.faint},
+					).FontSize(nameSize).SingleLine()
+				}
 				// A second line only exists when it has something to say:
 				// an empty one would push the title off the row's middle.
 				artists := tr.ArtistNames()
@@ -611,14 +761,14 @@ func (a *app) trackRowsIndexed(c *ui.Context, tracks []netease.Track, indices []
 				}
 			})
 			if wide {
-				album := ui.RichText(c).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(p.muted).SingleLine()
-				album.Children(func() {
-					if tr.Album.ID == 0 {
-						ui.Text(c, tr.Album.Name)
-					} else {
+				if tr.Album.ID == 0 {
+					ui.Text(c, tr.Album.Name).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(p.muted).SingleLine()
+				} else {
+					album := ui.RichText(c).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(p.muted).SingleLine()
+					album.Children(func() {
 						a.link(c.Key("album"), tr.Album.Name, p.muted, p.text, route{page: pageAlbum, id: tr.Album.ID})
-					}
-				})
+					})
+				}
 			}
 			if sorting {
 				if !a.phone {

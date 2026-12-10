@@ -8,6 +8,9 @@ import QuartzCore
 
 final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate {
     private var link: CADisplayLink?
+    private var frameWanted = false
+    private var idleTicks = 0
+    private var currentFPS: Double = -1
     private var fingers: [ObjectIdentifier: Int] = [:]
     private var nextFinger = 1
 
@@ -130,23 +133,44 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         super.close()
     }
 
-    func requestFrame() { link?.isPaused = false }
+    func requestFrame() {
+        frameWanted = true
+        idleTicks = 0
+        if link?.isPaused == true {
+            link?.isPaused = false
+        }
+    }
 
     /// The link's rate while the content asks for a frame each refresh.
-    private static let displayRate = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+    /// Minimum 60 keeps ProMotion responsive during scrolling and transitions,
+    /// while explicit SetFrameRate(30) calls still drop down for slow animations.
+    private static let displayRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
 
     /// Has the link tick fps times a second while frames follow each other,
     /// or at the display's rate for 0: a ProMotion display then refreshes as
     /// often, and a drawing asking for fewer frames wakes the app no more.
     func setFrameRate(_ fps: Double) {
+        if fps == currentFPS { return }
+        currentFPS = fps
         let f = Float(fps)
         link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
     }
 
     @objc private func tick() {
-        // One frame per request: Go asks again while it animates.
-        link?.isPaused = true
-        Go.send(Event.frame(id: id))
+        // Keep CADisplayLink running smoothly across back-to-back animation and
+        // scroll frames instead of pausing/unpausing every tick (which disrupts
+        // ProMotion 120Hz pacing and can miss the next 8.33ms deadline). Pause
+        // once a few consecutive ticks pass with no new frame requested.
+        if frameWanted {
+            frameWanted = false
+            idleTicks = 0
+            Go.send(Event.frame(id: id))
+            return
+        }
+        idleTicks += 1
+        if idleTicks >= 3 {
+            link?.isPaused = true
+        }
     }
 
     // The views it holds, as web views: under its layer, whose frames are

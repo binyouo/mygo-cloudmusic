@@ -1365,7 +1365,7 @@ func (rt *engine) prune() {
 				}
 				// Recycle the state itself, without keeping the editor,
 				// local resources or callbacks of the element that went.
-				*s = state{text: s.text.emptied()}
+				*s = state{text: s.text.emptied(), glyphCache: s.glyphCache.emptied()}
 				if len(rt.free) < maxFree {
 					rt.free = append(rt.free, s)
 				}
@@ -1671,7 +1671,13 @@ func (rt *engine) commitElement(e *node, clip Rect, hidden bool) {
 		if contentStretch != nil && e.parent.scrolls() {
 			w = contentStretch(w, e.parent)
 		}
-		e.world = w.Mul(e.world)
+		if w.Set {
+			if e.world.Set {
+				e.world = w.Mul(e.world)
+			} else {
+				e.world = w
+			}
+		}
 	}
 	s.world = e.world
 	s.laidX, s.laidY = s.scrollX, s.scrollY

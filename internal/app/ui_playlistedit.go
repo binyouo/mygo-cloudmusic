@@ -365,6 +365,24 @@ func (a *app) sortingAnswered(c playlistSortCommit, err error) {
 	a.toast = "顺序已保存"
 }
 
+// moveSortTrackToTop puts the chosen song before every other one.
+func (a *app) moveSortTrackToTop() {
+	s := &a.sorting
+	if !s.on || s.track == 0 || s.sending {
+		return
+	}
+	pl := a.playlists[s.pid]
+	if pl == nil || !a.canReorderPlaylist(pl, nil) {
+		return
+	}
+	from := slices.IndexFunc(pl.Tracks, func(t netease.Track) bool { return t.ID == s.track })
+	if from <= 0 {
+		return
+	}
+	a.reorderPlaylist(s.pid, from, 0)
+	a.ls().ScrollTo(1, ui.Start)
+}
+
 // moveSortTrackToEnd puts the chosen song after every other one.
 func (a *app) moveSortTrackToEnd() {
 	s := &a.sorting
@@ -501,9 +519,15 @@ func (a *app) playlistManagementItems(pl *netease.Playlist, mine bool) func(*ui.
 }
 
 func (a *app) phonePlaylistActions(c *ui.Context, pl *netease.Playlist) {
-	iconButton(c, iconMore, 18, a.pal.muted, "歌单操作："+pl.Name).Size(44, 44).OnClick(func() {
+	b := iconButton(c, iconMore, 18, a.pal.muted, "歌单操作："+pl.Name).Size(44, 44)
+	if b.Clicked() {
+		anchor := b.Bounds()
+		if a.presentNativePlaylistMenu(pl, anchor) {
+			return
+		}
+		a.setPhoneMenuAnchor(anchor)
 		a.phonePlaylistTarget = pl.ID
-	})
+	}
 }
 
 func (a *app) phonePlaylistActionsSheet(c *ui.Context) {
@@ -531,37 +555,37 @@ func (a *app) phonePlaylistActionsSheet(c *ui.Context) {
 	}
 	dismiss := func() { a.phonePlaylistTarget = 0 }
 	fg := a.pal.text
-	a.phoneBottomSheet(c, "歌单操作", height, false, dismiss, nil, nil, func() {
+	a.phoneAnchoredPanel(c, "playlist-actions", "歌单操作", height, false, dismiss, nil, func() {
 		ui.Scroll(c.Key("playlist-actions")).Grow(1).MinHeight(0).Children(func() {
 			ui.Row(c.Key("playlist")).Height(52).Shrink(0).PaddingX(11).Gap(12).AlignItems(ui.Center).Children(func() {
 				a.cover(c, pl.Cover(), 120, 40, 6)
 				ui.Text(c, pl.Name).Grow(1).MinWidth(0).FontSize(16).FontWeight(700).SingleLine()
 			})
 			if canSort {
-				phoneOptionRow(c.Key("sort"), "排序歌单", iconUpDown, nil, fg, func() {
+				a.phoneOptionRow(c.Key("sort"), "排序歌单", iconUpDown, nil, fg, func() {
 					dismiss()
 					a.startSorting(id)
 				})
 			}
-			phoneOptionRow(c.Key("share"), "分享歌单", iconShare, nil, fg, func() {
+			a.phoneOptionRow(c.Key("share"), "分享歌单", iconShare, nil, fg, func() {
 				dismiss()
 				copyText(fmt.Sprintf("https://music.163.com/playlist?id=%d", pl.ID))
 				a.toast = "已复制链接"
 			})
 			if mine {
-				phoneOptionRow(c.Key("rename"), "重命名…", nil, nil, fg, func() {
+				a.phoneOptionRow(c.Key("rename"), "重命名…", nil, nil, fg, func() {
 					dismiss()
 					a.startRename(pl)
 				})
 				phoneOptionDivider(c.Key("actions-divider"), fg)
-				phoneOptionRow(c.Key("delete"), "删除歌单…", iconTrash, nil, fg, func() {
+				a.phoneOptionRow(c.Key("delete"), "删除歌单…", iconTrash, nil, fg, func() {
 					dismiss()
 					a.confirmDelete(pl)
 				})
 				return
 			}
 			phoneOptionDivider(c.Key("actions-divider"), fg)
-			phoneOptionRow(c.Key("unsave"), "取消收藏", iconTrash, nil, fg, func() {
+			a.phoneOptionRow(c.Key("unsave"), "取消收藏", iconTrash, nil, fg, func() {
 				dismiss()
 				a.toggleSaved(*pl)
 			})
@@ -762,6 +786,8 @@ func (a *app) deleteChosen() {
 		r := route{page: pageHome}
 		if n := len(a.history); n > 0 {
 			r, a.history = a.history[n-1], a.history[:n-1]
+		} else if a.phone {
+			a.phoneTab = pageHome
 		}
 		a.show(r)
 	}
@@ -918,9 +944,14 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 	d := &a.naming
 	ui.DialogBase(c.Key("playlist-name"), &d.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
-		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(18).Gap(16).
-			Background(p.bg).Border(1, p.hairline).Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
+		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(24).Gap(16).
+			Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.94}, Exit: &ui.Motion{Scale: 0.96}})
+		if a.phone {
+			panel.Material(liquidGlass{Kind: glassSheet})
+		} else {
+			panel.Background(p.bg).Border(1, p.hairline)
+		}
 		title, action := "新建歌单", "创建"
 		if d.rename != 0 {
 			title, action = "重命名歌单", "保存"
@@ -929,15 +960,25 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 			action = "正在创建…"
 		}
 		ui.Text(c, title).FontSize(17).FontWeight(700)
-		in := ui.TextInput(c.Key("name"), &d.name).Placeholder("歌单名称").Label("歌单名称").FontSize(14).AutoFocus()
+		in := ui.TextInput(c.Key("name"), &d.name).Placeholder("歌单名称").Label("歌单名称").FontSize(15).AutoFocus()
+		if a.phone {
+			in.MinHeight(44)
+		}
 		if in.Submitted() {
 			a.submitName()
 		}
 		ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
-			if pillButton(c.Key("cancel"), nil, "取消", p.hover.Over(p.bg), p.text).Clicked() {
+			cancelBtn := pillButton(c.Key("cancel"), nil, "取消", p.hover.Over(p.bg), p.text)
+			if a.phone {
+				cancelBtn.Height(44).PaddingX(18)
+			}
+			if cancelBtn.Clicked() {
 				d.open = false
 			}
 			ok := pillButton(c.Key("ok"), nil, action, p.accent, p.onAccent)
+			if a.phone {
+				ok.Height(44).PaddingX(18)
+			}
 			if strings.TrimSpace(d.name) == "" {
 				ok.Disabled(true).Opacity(0.5)
 			}
@@ -955,16 +996,29 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 	d := &a.deleting
 	ui.DialogBase(c.Key("playlist-delete"), &d.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
-		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(18).Gap(8).
-			Background(p.bg).Border(1, p.hairline).Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
+		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(24).Gap(8).
+			Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.94}, Exit: &ui.Motion{Scale: 0.96}})
+		if a.phone {
+			panel.Material(liquidGlass{Kind: glassSheet})
+		} else {
+			panel.Background(p.bg).Border(1, p.hairline)
+		}
 		ui.Text(c, "删除歌单").FontSize(17).FontWeight(700)
-		ui.Text(c, "确定删除歌单“"+d.name+"”吗？删除后无法恢复。").FontSize(13).TextColor(p.muted).LineHeight(1.45)
+		ui.Text(c, "确定删除歌单“"+d.name+"”吗？删除后无法恢复。").FontSize(13.5).TextColor(p.muted).LineHeight(1.45)
 		ui.Row(c).Gap(10).Justify(ui.End).Margin(8, 0, 0, 0).Children(func() {
-			if pillButton(c.Key("cancel"), nil, "取消", p.hover.Over(p.bg), p.text).Clicked() {
+			cancelBtn := pillButton(c.Key("cancel"), nil, "取消", p.hover.Over(p.bg), p.text)
+			if a.phone {
+				cancelBtn.Height(44).PaddingX(18)
+			}
+			if cancelBtn.Clicked() {
 				d.open = false
 			}
-			if pillButton(c.Key("ok"), nil, "删除", p.accent, p.onAccent).Clicked() {
+			delBtn := pillButton(c.Key("ok"), nil, "删除", p.accent, p.onAccent)
+			if a.phone {
+				delBtn.Height(44).PaddingX(18)
+			}
+			if delBtn.Clicked() {
 				a.deleteChosen()
 			}
 		})

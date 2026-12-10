@@ -826,15 +826,10 @@ func (a *app) menuItem(c *ui.Context, icon *ui.SVG, label, shortcut string) ui.E
 	return b
 }
 
-// myPlaylists lists the listener's playlists under a header that opens
-// and closes them: those they made, if mine, with a button to make one
-// and a menu to rename them, or else with a menu to unsave them.
-func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist, mine bool, collapsed *bool) {
-	if len(lists) == 0 {
-		return
-	}
+// myPlaylistsHeader is the collapsible section header for a sidebar playlist group.
+func (a *app) myPlaylistsHeader(c *ui.Context, title string, mine bool, collapsed *bool) {
 	p := a.pal
-	headerHeight, rowHeight, coverSize := float32(26), float32(34), float32(22)
+	const headerHeight = float32(26)
 	ui.Row(c.Key(title)).AlignItems(ui.Center).Margin(18, 4, 6, 6).Children(func() {
 		b := ui.ButtonBase(c.Key("toggle")).Grow(1).Height(headerHeight).PaddingX(4).Gap(6).Radius(6).
 			AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleDisclosure).Label(title)
@@ -857,29 +852,29 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 			a.newPlaylist(nil)
 		}
 	})
-	if *collapsed {
-		return
+}
+
+// myPlaylistRow is one playlist entry in the virtualized sidebar list.
+func (a *app) myPlaylistRow(c *ui.Context, pl *netease.Playlist, mine bool) {
+	p := a.pal
+	const rowHeight, coverSize = float32(34), float32(22)
+	selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
+	b := ui.ButtonBase(c.Key(pl.ID)).Height(rowHeight).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(pl.Name)
+	switch {
+	case selected:
+		b.Background(p.press)
+	case b.Hovered():
+		b.Background(p.hover)
 	}
-	for i := range lists {
-		pl := &lists[i]
-		selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
-		b := ui.ButtonBase(c.Key(pl.ID)).Height(rowHeight).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(pl.Name)
-		switch {
-		case selected:
-			b.Background(p.press)
-		case b.Hovered():
-			b.Background(p.hover)
-		}
-		canManage := !mine || pl.SpecialType != 5
-		if canManage {
-			b.ContextMenu(a.playlistManagementItems(pl, mine))
-		}
-		b.Children(func() {
-			a.cover(c, pl.Cover(), 80, coverSize, 5)
-			ui.Text(c, pl.Name).FontSize(13).SingleLine().Shrink(1).MinWidth(0)
-		})
-		if b.Clicked() {
-			a.open(route{page: pagePlaylist, id: pl.ID})
-		}
+	canManage := !mine || pl.SpecialType != 5
+	if canManage {
+		b.ContextMenu(a.playlistManagementItems(pl, mine))
+	}
+	b.Children(func() {
+		a.cover(c, pl.Cover(), 80, coverSize, 5)
+		ui.Text(c, pl.Name).FontSize(13).SingleLine().Shrink(1).MinWidth(0)
+	})
+	if b.Clicked() {
+		a.open(route{page: pagePlaylist, id: pl.ID})
 	}
 }

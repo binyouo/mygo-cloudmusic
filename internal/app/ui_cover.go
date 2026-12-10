@@ -71,7 +71,29 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
-var glareShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(glareSource) })
+type glareCache struct {
+	shader *shader.Shader
+	center shader.Uniform
+	core   shader.Uniform
+	sigma  shader.Uniform
+	alpha  shader.Uniform
+	pool   sync.Pool
+}
+
+var glareBundle = sync.OnceValue(func() *glareCache {
+	s := shader.MustCompile(glareSource)
+	c := &glareCache{
+		shader: s,
+		center: s.Uniform("Center"),
+		core:   s.Uniform("Core"),
+		sigma:  s.Uniform("Sigma"),
+		alpha:  s.Uniform("Alpha"),
+	}
+	c.pool.New = func() any { return s.NewValues() }
+	return c
+})
+
+func glareShader() *shader.Shader { return glareBundle().shader }
 
 // coverSwing is how the cover goes to rest, or off.
 var coverSwing = ui.Animation{Spring: ui.SpringOptions{Duration: 480 * time.Millisecond, Bounce: 0.18}}
@@ -237,9 +259,11 @@ func (a *app) npCover(c *ui.Context, tr *netease.Track, art *artwork, size float
 			a.coverArtwork(c, track, art, radius)
 			if shine > 0.01 {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-					glareShader().Draw(p, r, shader.Options{Radius: radius, Uniforms: map[string]any{
-						"Center": [2]float32{gx, gy}, "Core": r.W * 0.16, "Sigma": r.W * 0.225, "Alpha": 0.26 * shine,
-					}})
+					gb := glareBundle()
+					vals := gb.pool.Get().(*shader.Values)
+					vals.Vec2(gb.center, gx, gy).Float(gb.core, r.W*0.16).Float(gb.sigma, r.W*0.225).Float(gb.alpha, 0.26*shine)
+					gb.shader.Draw(p, r, shader.Options{Radius: radius, Values: vals})
+					gb.pool.Put(vals)
 				})
 			}
 		})
@@ -287,7 +311,22 @@ func (a *app) phoneCover(c *ui.Context, tr *netease.Track, art *artwork, size fl
 
 func (a *app) phoneArtworkSurface(c *ui.Context, size float32) (ui.Element, float32) {
 	radius := min(18, size*0.057)
-	box := ui.Box(c).Fill().Radius(radius).Shadow(0, 20, 42, -12, ui.RGBA(0, 0, 0, 0.52))
+	box := ui.Box(c).Fill().Radius(radius)
+	shadowA := float32(0.52)
+	if a.chromeActive {
+		// Smoothly bloom Metal's drop shadow in after the native flying cover
+		// lands so there is never a binary CA↔Metal shadow swap flash.
+		target := float32(1)
+		if a.phoneGhostLive {
+			target = 0
+			box.Jump("chrome-shadow", 0)
+		}
+		k := box.AnimateTo("chrome-shadow", target, ui.Animation{Duration: 160 * time.Millisecond})
+		shadowA = 0.52 * k
+	}
+	if shadowA > 0.005 {
+		box.Shadow(0, 20, 42, -12, ui.RGBA(0, 0, 0, shadowA))
+	}
 	scale := float32(1)
 	if !a.pl.Playing() {
 		scale = 0.9

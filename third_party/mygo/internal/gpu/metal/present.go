@@ -169,11 +169,11 @@ func (p *presenter) stop() {
 // content may build anew meanwhile (a capture).
 type pendingFrame struct {
 	cb id
-	// size and clear are the scene's, and whole tells that its effects
-	// read their backdrops, which drawing in part would add to the area
-	// drawn: it is drawn whole.
-	size  scene.Scene
-	whole bool
+	// size and clear are the scene's, and backdrops holds the union of each
+	// backdrop effect's read area and draw box so finishPending can expand
+	// partial damage without forcing a full-screen redraw.
+	size      scene.Scene
+	backdrops []image.Rectangle
 }
 
 // SetPost gives the renderer post, which runs a function on the main
@@ -217,7 +217,23 @@ func (r *Renderer) stash(s *scene.Scene, damage []image.Rectangle, known bool) e
 	}
 	damage = r.pipelineDamage(damage, known)
 	r.ages.Add(damage, !known)
-	r.pending = pendingFrame{cb: send(cb, "retain"), whole: len(s.Effects) > 0}
+	var bks []image.Rectangle
+	if len(s.Effects) > 0 {
+		bounds := r.diff.Bounds()
+		for i := range s.Ops {
+			op := &s.Ops[i]
+			if op.Kind != scene.OpEffect || int(op.Start) >= len(s.Effects) || bounds[i].Empty() {
+				continue
+			}
+			fx := &s.Effects[op.Start]
+			if fx.Effect == nil || !fx.Effect.Backdrop {
+				continue
+			}
+			need := s.BackdropOf(op.Transform.Bounds(op.Rect), fx.Blur, s.Width, s.Height).Area.Union(bounds[i])
+			bks = append(bks, need)
+		}
+	}
+	r.pending = pendingFrame{cb: send(cb, "retain"), backdrops: bks}
 	r.pending.size.Width, r.pending.size.Height, r.pending.size.Clear = s.Width, s.Height, s.Clear
 	r.diff.Remember(s)
 	r.pipelines.Remember()
@@ -245,17 +261,41 @@ func (r *Renderer) finishPending(prefetch bool) error {
 		return nil
 	}
 	tex := send(drawable, "texture")
-	backdrops := func(d []image.Rectangle) []image.Rectangle { return d }
-	if p.whole {
-		backdrops = nil
+	backdrops := func(d []image.Rectangle) []image.Rectangle {
+		if len(p.backdrops) == 0 || len(d) == 0 {
+			return d
+		}
+		for changed := true; changed; {
+			changed = false
+			for _, need := range p.backdrops {
+				for _, r := range d {
+					if r.Overlaps(need) && !need.In(r) {
+						d = append(d, need)
+						changed = true
+						break
+					}
+				}
+			}
+			for i := 0; i < len(d); i++ {
+				for j := i + 1; j < len(d); j++ {
+					if d[i].Overlaps(d[j]) {
+						d[i] = d[i].Union(d[j])
+						d = append(d[:j], d[j+1:]...)
+						changed = true
+						j = i
+					}
+				}
+			}
+		}
+		return d
 	}
 	if err := r.drawBuilt(p.cb, &p.size, tex, &r.drawState, r.partIn(p.size.Width, p.size.Height, tex, backdrops)); err != nil {
 		r.forgetFrames()
 		release(&p.cb)
 		return err
 	}
-	send(p.cb, "presentDrawable:", drawable)
-	send(p.cb, "commit")
+	r.msg1(p.cb, selPresent, drawable)
+	r.msg0(p.cb, selCommit)
 	if prefetch {
 		r.pre.start(r.layer)
 	}

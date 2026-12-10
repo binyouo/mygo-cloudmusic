@@ -12,6 +12,43 @@ import (
 
 const sidebarWidth = 232
 
+// shortcutCallbacks caches bound shortcut method values once per app so
+// view/shortcuts never allocate closures on every frame.
+type shortcutCallbacks struct {
+	ready           bool
+	togglePlay      func()
+	toggleWallpaper func()
+	chooseLocal     func()
+	prev            func()
+	next            func()
+	back            func()
+	forward         func()
+	leaveWallpaper  func()
+	closeNP         func()
+	choosePane      [paneWall + 1]func()
+}
+
+func (a *app) ensureShortcutFns() *shortcutCallbacks {
+	s := &a.shortcutFns
+	if !s.ready {
+		s.ready = true
+		s.togglePlay = a.pl.TogglePlay
+		s.toggleWallpaper = a.toggleWallpaper
+		s.chooseLocal = a.chooseLocalAudio
+		s.prev = a.pl.Prev
+		s.next = a.pl.Next
+		s.back = a.back
+		s.forward = a.goForward
+		s.leaveWallpaper = a.leaveWallpaper
+		s.closeNP = a.startPhoneClose
+		for p := range s.choosePane {
+			pane := p
+			s.choosePane[p] = func() { a.choosePane(pane) }
+		}
+	}
+	return s
+}
+
 func (a *app) view(c *ui.Context) {
 	t := *c.Theme()
 	a.pal = paletteFor(&t)
@@ -41,10 +78,11 @@ func (a *app) view(c *ui.Context) {
 		// window, it would come after.
 		play := a.shortcutConfig().Local[0]
 		if play.Key != ui.KeyUnknown {
-			root.OnShortcut(play.Mods, play.Key, a.pl.TogglePlay)
+			toggle := a.ensureShortcutFns().togglePlay
+			root.OnShortcut(play.Mods, play.Key, toggle)
 			// And where nothing has the focus, as once Now Playing covers the
 			// button that had it.
-			c.OnShortcut(play.Mods, play.Key, a.pl.TogglePlay)
+			c.OnShortcut(play.Mods, play.Key, toggle)
 		}
 	}
 	npOpen, npSettled := a.npState(c)
@@ -89,21 +127,22 @@ func (a *app) view(c *ui.Context) {
 }
 
 func (a *app) shortcuts(c *ui.Context) {
-	c.OnShortcut(ui.Cmd, ui.KeyT, a.toggleWallpaper)
-	c.OnShortcut(ui.Cmd, ui.KeyO, a.chooseLocalAudio)
+	fns := a.ensureShortcutFns()
+	c.OnShortcut(ui.Cmd, ui.KeyT, fns.toggleWallpaper)
+	c.OnShortcut(ui.Cmd, ui.KeyO, fns.chooseLocal)
 	local := a.shortcutConfig().Local
 	if local[1].Key != ui.KeyUnknown {
-		c.OnShortcut(local[1].Mods, local[1].Key, a.pl.Prev)
+		c.OnShortcut(local[1].Mods, local[1].Key, fns.prev)
 	}
 	if local[2].Key != ui.KeyUnknown {
-		c.OnShortcut(local[2].Mods, local[2].Key, a.pl.Next)
+		c.OnShortcut(local[2].Mods, local[2].Key, fns.next)
 	}
 	// The side buttons of a mouse, the keys of keyboards that have them
 	// and swipes between pages, and the keys of Music.
-	c.OnShortcut(0, ui.KeyBack, a.back)
-	c.OnShortcut(0, ui.KeyForward, a.goForward)
-	c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, a.back)
-	c.OnShortcut(ui.Cmd, ui.KeyBracketRight, a.goForward)
+	c.OnShortcut(0, ui.KeyBack, fns.back)
+	c.OnShortcut(0, ui.KeyForward, fns.forward)
+	c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, fns.back)
+	c.OnShortcut(ui.Cmd, ui.KeyBracketRight, fns.forward)
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
 		a.leaveWallpaper()
 		a.nowPlaying = false
@@ -117,13 +156,13 @@ func (a *app) shortcuts(c *ui.Context) {
 		}
 	})
 	if a.wallpaper.active {
-		c.OnShortcut(0, ui.KeyEscape, a.leaveWallpaper)
+		c.OnShortcut(0, ui.KeyEscape, fns.leaveWallpaper)
 	} else if a.nowPlaying {
-		c.OnShortcut(0, ui.KeyEscape, a.startPhoneClose)
+		c.OnShortcut(0, ui.KeyEscape, fns.closeNP)
 		// ⌘ and a number choose Now Playing's tab of that place.
 		if a.pl.Current() != nil {
 			for i, t := range a.npTabs() {
-				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { a.choosePane(t.pane) })
+				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), fns.choosePane[t.pane])
 			}
 		}
 	}
@@ -133,7 +172,7 @@ func (a *app) shortcuts(c *ui.Context) {
 // closes Now Playing over it, though it is the page open.
 func (a *app) open(r route) {
 	a.leaveWallpaper()
-	a.nowPlaying = false
+	a.closePhonePlayerForNav()
 	if r == a.route {
 		if r.page == pagePlaylist && r.id == a.likedPlaylist() {
 			a.refreshLikedSongs()
@@ -161,6 +200,9 @@ func (a *app) show(r route) {
 		a.phoneProgram = nil
 		a.phonePlaylistTarget = 0
 		a.phoneSetting = ""
+		a.phonePhotoGallery = nil
+		clear(a.phoneAnchoredPanels)
+		clear(a.phoneCardModals)
 		if a.route.page == pagePlaylist {
 			a.phonePlaylistSearch, a.phonePlaylistEditing = false, false
 			a.playlistFilter.query = ""
@@ -295,21 +337,89 @@ func (a *app) sidebar(c *ui.Context) {
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Children(func() {
 		a.searchField(c)
 
-		ui.Scroll(c.Key("nav")).TrackScroll(&a.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4).Children(func() {
-			a.navItem(c, iconHome, "为你推荐", route{page: pageHome})
-			a.navItem(c, iconDaily, "每日推荐", route{page: pageDaily})
-			a.navItem(c, iconRadio, "私人 FM", route{page: pageFM})
-			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts})
-			a.navItem(c, iconNote, "本地音乐", route{page: pageLocal})
-			a.navItem(c, iconPodcast, "播客", route{page: pagePodcasts})
-			a.navItem(c, iconFeed, "动态", route{page: pageFeed})
-			a.navItem(c, iconMail, "消息", route{page: pageMessages}, a.messageBadge())
-			if a.searched.query != "" {
-				a.navItem(c, iconSearch, "搜索结果", a.searched)
+		type navEntry struct {
+			icon  *ui.SVG
+			label string
+			route route
+			badge int
+		}
+		var navBuf [9]navEntry
+		nav := navBuf[:0]
+		nav = append(nav,
+			navEntry{iconHome, "为你推荐", route{page: pageHome}, 0},
+			navEntry{iconDaily, "每日推荐", route{page: pageDaily}, 0},
+			navEntry{iconRadio, "私人 FM", route{page: pageFM}, 0},
+			navEntry{iconCharts, "排行榜", route{page: pageCharts}, 0},
+			navEntry{iconNote, "本地音乐", route{page: pageLocal}, 0},
+			navEntry{iconPodcast, "播客", route{page: pagePodcasts}, 0},
+			navEntry{iconFeed, "动态", route{page: pageFeed}, 0},
+			navEntry{iconMail, "消息", route{page: pageMessages}, a.messageBadge()},
+		)
+		if a.searched.query != "" {
+			nav = append(nav, navEntry{iconSearch, "搜索结果", a.searched, 0})
+		}
+		navN := len(nav)
+		mineHdr, mineN := -1, 0
+		if len(a.mine) > 0 {
+			mineHdr = navN
+			if !a.mineCollapsed {
+				mineN = len(a.mine)
 			}
-			a.myPlaylists(c, "我的歌单", a.mine, true, &a.mineCollapsed)
-			a.myPlaylists(c, "收藏的歌单", a.saved, false, &a.savedCollapsed)
-		})
+		}
+		savedHdr, savedN := -1, 0
+		savedBase := navN
+		if mineHdr >= 0 {
+			savedBase = mineHdr + 1 + mineN
+		}
+		if len(a.saved) > 0 {
+			savedHdr = savedBase
+			if !a.savedCollapsed {
+				savedN = len(a.saved)
+			}
+		}
+		total := savedBase
+		if savedHdr >= 0 {
+			total = savedHdr + 1 + savedN
+		}
+		type sidebarPlKey struct {
+			mine bool
+			id   int64
+		}
+		a.navList.Key = func(row int) any {
+			switch {
+			case row < navN:
+				return nav[row].label
+			case row == mineHdr:
+				return "我的歌单"
+			case mineHdr >= 0 && row > mineHdr && row <= mineHdr+mineN:
+				return sidebarPlKey{true, a.mine[row-mineHdr-1].ID}
+			case row == savedHdr:
+				return "收藏的歌单"
+			case savedHdr >= 0 && row > savedHdr && row <= savedHdr+savedN:
+				return sidebarPlKey{false, a.saved[row-savedHdr-1].ID}
+			default:
+				return row
+			}
+		}
+		ui.List(c.Key("nav"), &a.navList, total, func(row int) {
+			switch {
+			case row < navN:
+				e := nav[row]
+				if e.badge > 0 {
+					a.navItem(c, e.icon, e.label, e.route, e.badge)
+				} else {
+					a.navItem(c, e.icon, e.label, e.route)
+				}
+			case row == mineHdr:
+				a.myPlaylistsHeader(c, "我的歌单", true, &a.mineCollapsed)
+			case mineHdr >= 0 && row > mineHdr && row <= mineHdr+mineN:
+				a.myPlaylistRow(c, &a.mine[row-mineHdr-1], true)
+			case row == savedHdr:
+				a.myPlaylistsHeader(c, "收藏的歌单", false, &a.savedCollapsed)
+			case savedHdr >= 0 && row > savedHdr && row <= savedHdr+savedN:
+				a.myPlaylistRow(c, &a.saved[row-savedHdr-1], false)
+			}
+		}).TrackScroll(&a.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4)
 
 		// What plays, as a card at the foot of the sidebar, over who listens.
 		if tr := a.pl.Current(); tr != nil {
@@ -402,7 +512,8 @@ func (a *app) insets(c *ui.Context) (top, bottom float32) {
 		if safeBottom > 120 {
 			return top, safeBottom
 		}
-		bottom = safeBottom + a.phoneDockHeight(safeBottom)
+		winW, winH := c.Size()
+		bottom = safeBottom + a.phoneDockHeight(safeBottom, winW, winH)
 		return top, bottom
 	}
 	top = topBar(c)
@@ -415,7 +526,21 @@ func (a *app) insets(c *ui.Context) (top, bottom float32) {
 
 // phoneDockHeight is how much of the window's foot the phone's floating
 // dock covers above its safe area's inset, plus a little breathing room.
-func (a *app) phoneDockHeight(safeBottom float32) float32 {
+func (a *app) phoneDockHeight(safeBottom, winW, winH float32) float32 {
+	if a.route.page == pageMessages && a.route.id != 0 {
+		return 8
+	}
+	landscapePhone := winW > winH && winH > 0 && winH < 500
+	if landscapePhone {
+		height := float32(50) + max(8, safeBottom-10) - safeBottom + 10
+		if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+			height += 44 + 8
+		}
+		return height
+	}
+	if a.chromeActive && a.chromeScroll.Inline() && a.pl.Current() != nil && !(a.route.page == pagePlaylist && a.sortingFor(a.route.id)) {
+		return float32(56) + max(10, safeBottom-14) - safeBottom + 12
+	}
 	height := float32(62) + max(10, safeBottom-14) - safeBottom + 12
 	if a.pl.Current() != nil {
 		height += 56 + 8
@@ -491,9 +616,13 @@ func edgeShown(el ui.Element, under bool) float32 {
 // the back button once there is a page to go back to.
 func (a *app) pageTop(c *ui.Context) {
 	top, _ := a.insets(c)
-	edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow().
-		Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
-	edge.Opacity(edgeShown(edge, a.underTop))
+	edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
+	shown := edgeShown(edge, a.underTop)
+	if shown > 0.001 {
+		edge.Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg}).Opacity(shown)
+	} else {
+		edge.Opacity(0)
+	}
 	if len(a.history) > 0 || len(a.forward) > 0 {
 		ui.Row(c).Absolute().Top(0).Left(20).Height(topBar(c)).AlignItems(ui.Center).Children(func() {
 			back := iconButton(c.Key("back"), iconBack, 18, a.pal.muted, "返回").Disabled(len(a.history) == 0)

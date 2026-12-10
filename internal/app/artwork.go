@@ -8,6 +8,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"runtime"
 	"slices"
 	"time"
 	"weak"
@@ -72,7 +73,12 @@ type artRequest struct {
 }
 
 func newArtCache(post func(func())) *artCache {
-	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 8), post: post, now: time.Now, limit: artLimit,
+	workers := 8
+	if runtime.GOOS == "ios" {
+		// Leave performance cores free for 120Hz scrolling and Metal encoding.
+		workers = 3
+	}
+	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, workers), post: post, now: time.Now, limit: artLimit,
 		fetch: netease.Fetch, after: func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }}
 }
 
@@ -189,10 +195,13 @@ func (c *artCache) load(request artRequest, fetch func(string) ([]byte, error)) 
 	var tint ui.Color
 	var palette [4]ui.Color
 	if err == nil && img != nil {
-		tint = dominantColor(img)
 		if backdrop {
-			palette = albumPalette(img)
-			blurred = blurImage(img)
+			small48 := shrink(img, 48)
+			tint = dominantColorFrom(small48, 2)
+			palette = albumPaletteFrom(small48, 3, tint)
+			blurred = blurImageFrom(small48)
+		} else {
+			tint = dominantColor(img)
 		}
 	}
 	c.post(func() {
@@ -238,16 +247,10 @@ func loadArt(url string) (*ui.Bitmap, image.Image, int, error) {
 	return bmp, img, len(b), err
 }
 
-// decodeArt decodes a cover twice: as a bitmap, which keeps the data to
-// decode its pixels again after it drops them, and as an image.
+// decodeArt decodes a cover once as both a bitmap (keeping data to re-decode
+// after ReleasePixels) and an image.Image for color/backdrop extraction.
 func decodeArt(b []byte) (*ui.Bitmap, image.Image, error) {
-	b = stillCover(b)
-	img, _, err := image.Decode(bytes.NewReader(b))
-	if err != nil {
-		return nil, nil, err
-	}
-	bmp, err := ui.DecodeBitmap(b)
-	return bmp, img, err
+	return ui.DecodeBitmapImage(stillCover(b))
 }
 
 func fetchImage(url string) (image.Image, error) {
@@ -338,22 +341,121 @@ func firstWebPFrame(b []byte) []byte {
 	}
 }
 
-// shrink averages img down to n×n pixels.
+// shrink averages img down to n×n pixels without boxing per-pixel colors.
 func shrink(img image.Image, n int) *image.RGBA {
 	b := img.Bounds()
+	bw, bh := b.Dx(), b.Dy()
 	out := image.NewRGBA(image.Rect(0, 0, n, n))
+	if bw <= 0 || bh <= 0 || n <= 0 {
+		return out
+	}
+	switch src := img.(type) {
+	case *image.RGBA:
+		pix, stride, minX, minY := src.Pix, src.Stride, b.Min.X, b.Min.Y
+		for y := range n {
+			y0, y1 := minY+y*bh/n, minY+(y+1)*bh/n
+			yEnd, yStep := max(y1, y0+1), max(1, (y1-y0)/4)
+			rowOut := y * out.Stride
+			for x := range n {
+				x0, x1 := minX+x*bw/n, minX+(x+1)*bw/n
+				xEnd, xStep := max(x1, x0+1), max(1, (x1-x0)/4)
+				var r, g, bl, cnt uint32
+				for yy := y0; yy < yEnd; yy += yStep {
+					row := (yy - src.Rect.Min.Y) * stride
+					for xx := x0; xx < xEnd; xx += xStep {
+						off := row + (xx-src.Rect.Min.X)*4
+						r += uint32(pix[off])
+						g += uint32(pix[off+1])
+						bl += uint32(pix[off+2])
+						cnt++
+					}
+				}
+				o := rowOut + x*4
+				out.Pix[o] = uint8(r / cnt)
+				out.Pix[o+1] = uint8(g / cnt)
+				out.Pix[o+2] = uint8(bl / cnt)
+				out.Pix[o+3] = 255
+			}
+		}
+		return out
+	case *image.NRGBA:
+		pix, stride, minX, minY := src.Pix, src.Stride, b.Min.X, b.Min.Y
+		for y := range n {
+			y0, y1 := minY+y*bh/n, minY+(y+1)*bh/n
+			yEnd, yStep := max(y1, y0+1), max(1, (y1-y0)/4)
+			rowOut := y * out.Stride
+			for x := range n {
+				x0, x1 := minX+x*bw/n, minX+(x+1)*bw/n
+				xEnd, xStep := max(x1, x0+1), max(1, (x1-x0)/4)
+				var r, g, bl, cnt uint32
+				for yy := y0; yy < yEnd; yy += yStep {
+					row := (yy - src.Rect.Min.Y) * stride
+					for xx := x0; xx < xEnd; xx += xStep {
+						off := row + (xx-src.Rect.Min.X)*4
+						a := uint32(pix[off+3])
+						r += uint32(pix[off]) * a / 255
+						g += uint32(pix[off+1]) * a / 255
+						bl += uint32(pix[off+2]) * a / 255
+						cnt++
+					}
+				}
+				o := rowOut + x*4
+				out.Pix[o] = uint8(r / cnt)
+				out.Pix[o+1] = uint8(g / cnt)
+				out.Pix[o+2] = uint8(bl / cnt)
+				out.Pix[o+3] = 255
+			}
+		}
+		return out
+	case *image.YCbCr:
+		minX, minY := b.Min.X, b.Min.Y
+		for y := range n {
+			y0, y1 := minY+y*bh/n, minY+(y+1)*bh/n
+			yEnd, yStep := max(y1, y0+1), max(1, (y1-y0)/4)
+			rowOut := y * out.Stride
+			for x := range n {
+				x0, x1 := minX+x*bw/n, minX+(x+1)*bw/n
+				xEnd, xStep := max(x1, x0+1), max(1, (x1-x0)/4)
+				var r, g, bl, cnt uint32
+				for yy := y0; yy < yEnd; yy += yStep {
+					for xx := x0; xx < xEnd; xx += xStep {
+						yi := src.YOffset(xx, yy)
+						ci := src.COffset(xx, yy)
+						rr, gg, bb := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
+						r += uint32(rr)
+						g += uint32(gg)
+						bl += uint32(bb)
+						cnt++
+					}
+				}
+				o := rowOut + x*4
+				out.Pix[o] = uint8(r / cnt)
+				out.Pix[o+1] = uint8(g / cnt)
+				out.Pix[o+2] = uint8(bl / cnt)
+				out.Pix[o+3] = 255
+			}
+		}
+		return out
+	}
 	for y := range n {
+		y0, y1 := b.Min.Y+y*bh/n, b.Min.Y+(y+1)*bh/n
+		yEnd, yStep := max(y1, y0+1), max(1, (y1-y0)/4)
+		rowOut := y * out.Stride
 		for x := range n {
-			x0, x1 := b.Min.X+x*b.Dx()/n, b.Min.X+(x+1)*b.Dx()/n
-			y0, y1 := b.Min.Y+y*b.Dy()/n, b.Min.Y+(y+1)*b.Dy()/n
+			x0, x1 := b.Min.X+x*bw/n, b.Min.X+(x+1)*bw/n
+			xEnd, xStep := max(x1, x0+1), max(1, (x1-x0)/4)
 			var r, g, bl, cnt uint32
-			for yy := y0; yy < max(y1, y0+1); yy += max(1, (y1-y0)/4) {
-				for xx := x0; xx < max(x1, x0+1); xx += max(1, (x1-x0)/4) {
+			for yy := y0; yy < yEnd; yy += yStep {
+				for xx := x0; xx < xEnd; xx += xStep {
 					cr, cg, cb, _ := img.At(xx, yy).RGBA()
 					r, g, bl, cnt = r+cr>>8, g+cg>>8, bl+cb>>8, cnt+1
 				}
 			}
-			out.SetRGBA(x, y, color.RGBA{uint8(r / cnt), uint8(g / cnt), uint8(bl / cnt), 255})
+			o := rowOut + x*4
+			out.Pix[o] = uint8(r / cnt)
+			out.Pix[o+1] = uint8(g / cnt)
+			out.Pix[o+2] = uint8(bl / cnt)
+			out.Pix[o+3] = 255
 		}
 	}
 	return out
@@ -362,22 +464,32 @@ func shrink(img image.Image, n int) *image.RGBA {
 // dominantColor returns the most vivid color that covers much of img: the
 // hue that its saturated pixels share most, at their mean.
 func dominantColor(img image.Image) ui.Color {
-	small := shrink(img, 24)
+	return dominantColorFrom(shrink(img, 24), 1)
+}
+
+func dominantColorFrom(small *image.RGBA, step int) ui.Color {
 	const buckets = 18
 	var weight [buckets]float64
 	var sum [buckets][3]float64
 	var gray [3]float64
-	for i := 0; i < len(small.Pix); i += 4 {
-		r, g, b := float64(small.Pix[i])/255, float64(small.Pix[i+1])/255, float64(small.Pix[i+2])/255
-		h, s, v := hsv(r, g, b)
-		gray[0], gray[1], gray[2] = gray[0]+r, gray[1]+g, gray[2]+b
-		w := s * s * v
-		if s < 0.15 || v < 0.15 {
-			continue
+	b := small.Bounds()
+	count := 0
+	for y := 0; y < b.Dy(); y += step {
+		row := y * small.Stride
+		for x := 0; x < b.Dx(); x += step {
+			i := row + x*4
+			r, g, bl := float64(small.Pix[i])/255, float64(small.Pix[i+1])/255, float64(small.Pix[i+2])/255
+			h, s, v := hsv(r, g, bl)
+			gray[0], gray[1], gray[2] = gray[0]+r, gray[1]+g, gray[2]+bl
+			count++
+			w := s * s * v
+			if s < 0.15 || v < 0.15 {
+				continue
+			}
+			k := int(h/360*buckets) % buckets
+			weight[k] += w
+			sum[k][0], sum[k][1], sum[k][2] = sum[k][0]+r*w, sum[k][1]+g*w, sum[k][2]+bl*w
 		}
-		k := int(h/360*buckets) % buckets
-		weight[k] += w
-		sum[k][0], sum[k][1], sum[k][2] = sum[k][0]+r*w, sum[k][1]+g*w, sum[k][2]+b*w
 	}
 	best := 0
 	for k := range weight {
@@ -386,7 +498,7 @@ func dominantColor(img image.Image) ui.Color {
 		}
 	}
 	if weight[best] < 2 {
-		n := float64(len(small.Pix) / 4)
+		n := float64(max(count, 1))
 		return ui.RGB(uint8(gray[0]/n*255), uint8(gray[1]/n*255), uint8(gray[2]/n*255))
 	}
 	w := weight[best]
@@ -420,53 +532,87 @@ func hsv(r, g, b float64) (h, s, v float64) {
 // blurImage returns img shrunk and blurred, more saturated, to fill a
 // backdrop behind what plays, scaled up as smooth as it is.
 func blurImage(img image.Image) *image.RGBA {
+	return blurImageFrom(shrink(img, 48))
+}
+
+func blurImageFrom(small *image.RGBA) *image.RGBA {
 	const n = 48
-	small := shrink(img, n)
-	px := make([][3]float64, n*n)
+	var px [n * n][3]float32
 	for i := range px {
-		r, g, b := float64(small.Pix[4*i]), float64(small.Pix[4*i+1]), float64(small.Pix[4*i+2])
+		r, g, b := float32(small.Pix[4*i]), float32(small.Pix[4*i+1]), float32(small.Pix[4*i+2])
 		// More saturated, as light through colored glass.
 		l := 0.3*r + 0.59*g + 0.11*b
-		px[i] = [3]float64{l + (r-l)*1.5, l + (g-l)*1.5, l + (b-l)*1.5}
+		px[i] = [3]float32{l + (r-l)*1.5, l + (g-l)*1.5, l + (b-l)*1.5}
 	}
-	tmp := make([][3]float64, n*n)
+	var tmp [n * n][3]float32
 	for range 3 {
-		boxBlur(px, tmp, n, 5)
+		boxBlur(px[:], tmp[:], n, 5)
 	}
 	out := image.NewRGBA(image.Rect(0, 0, n, n))
 	for i, p := range px {
 		for c := range 3 {
-			out.Pix[4*i+c] = uint8(math.Max(0, math.Min(255, p[c])))
+			v := p[c]
+			if v < 0 {
+				v = 0
+			} else if v > 255 {
+				v = 255
+			}
+			out.Pix[4*i+c] = uint8(v)
 		}
 		out.Pix[4*i+3] = 255
 	}
 	return out
 }
 
-// boxBlur blurs px of n×n pixels by a box of radius r, across then down,
-// clamping at the edges.
-func boxBlur(px, tmp [][3]float64, n, r int) {
-	at := func(i int) int { return max(0, min(n-1, i)) }
+// boxBlur blurs px of n×n pixels by a box of radius r in O(n²) using a
+// sliding sum, across then down, clamping at the edges.
+func boxBlur(px, tmp [][3]float32, n, r int) {
+	inv := float32(1) / float32(2*r+1)
 	for y := range n {
+		row := y * n
+		first, last := px[row], px[row+n-1]
+		var s [3]float32
+		s[0], s[1], s[2] = first[0]*float32(r+1), first[1]*float32(r+1), first[2]*float32(r+1)
+		for k := 1; k <= r; k++ {
+			p := px[row+min(k, n-1)]
+			s[0], s[1], s[2] = s[0]+p[0], s[1]+p[1], s[2]+p[2]
+		}
 		for x := range n {
-			var s [3]float64
-			for k := -r; k <= r; k++ {
-				p := px[y*n+at(x+k)]
-				s[0], s[1], s[2] = s[0]+p[0], s[1]+p[1], s[2]+p[2]
+			tmp[row+x] = [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}
+			add := last
+			if x+r+1 < n {
+				add = px[row+x+r+1]
 			}
-			d := float64(2*r + 1)
-			tmp[y*n+x] = [3]float64{s[0] / d, s[1] / d, s[2] / d}
+			sub := first
+			if x-r > 0 {
+				sub = px[row+x-r]
+			}
+			s[0] += add[0] - sub[0]
+			s[1] += add[1] - sub[1]
+			s[2] += add[2] - sub[2]
 		}
 	}
-	for y := range n {
-		for x := range n {
-			var s [3]float64
-			for k := -r; k <= r; k++ {
-				p := tmp[at(y+k)*n+x]
-				s[0], s[1], s[2] = s[0]+p[0], s[1]+p[1], s[2]+p[2]
+	for x := range n {
+		first, last := tmp[x], tmp[(n-1)*n+x]
+		var s [3]float32
+		s[0], s[1], s[2] = first[0]*float32(r+1), first[1]*float32(r+1), first[2]*float32(r+1)
+		for k := 1; k <= r; k++ {
+			p := tmp[min(k, n-1)*n+x]
+			s[0], s[1], s[2] = s[0]+p[0], s[1]+p[1], s[2]+p[2]
+		}
+		for y := range n {
+			px[y*n+x] = [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}
+			add := last
+			if y+r+1 < n {
+				add = tmp[(y+r+1)*n+x]
 			}
-			d := float64(2*r + 1)
-			px[y*n+x] = [3]float64{s[0] / d, s[1] / d, s[2] / d}
+			sub := first
+			if y-r > 0 {
+				sub = tmp[(y-r)*n+x]
+			}
+			s[0] += add[0] - sub[0]
+			s[1] += add[1] - sub[1]
+			s[2] += add[2] - sub[2]
 		}
 	}
 }

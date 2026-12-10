@@ -57,7 +57,7 @@ func (a *app) phoneFeed(c *ui.Context) {
 	top, bottom := a.insets(c)
 	topPad := top + pageGap
 	if a.phoneInlineRoot() {
-		topPad = top + 8
+		topPad = top + 3
 	}
 	if a.profile != nil && a.feedPage.loaded && len(a.feedEvents) > 0 {
 		pad := a.pagePadding()
@@ -73,7 +73,7 @@ func (a *app) phoneFeed(c *ui.Context) {
 			case 0:
 				ui.Column(c).Children(func() {
 					a.startMark(c)
-					ui.Text(c, "动态").FontSize(32).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
+					a.phoneLargeTitleSpacer(c, 32, 14)
 				})
 			case len(events) + 1:
 				ui.Column(c).Children(func() {
@@ -91,7 +91,7 @@ func (a *app) phoneFeed(c *ui.Context) {
 	ui.Scroll(c.Key("feed-empty")).TrackScroll(a.ps()).Grow(1).Padding(topPad, a.pagePadding(), bottom+32, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 		a.startMark(c)
 		defer a.endMark(c)
-		ui.Text(c, "动态").FontSize(32).FontWeight(800).LetterSpacing(-0.6).Margin(0, 0, 14, 0)
+		a.phoneLargeTitleSpacer(c, 32, 14)
 		switch {
 		case a.profile == nil:
 			ui.Column(c).Grow(1).Center().Padding(60, 0).Gap(18).Children(func() {

@@ -49,6 +49,11 @@ func NewAtlas(bpp, w, h int) *Atlas {
 	return &Atlas{BPP: bpp, W: w, H: h, Pix: make([]byte, w*h*bpp), gen: 1, top: h}
 }
 
+// NearFull reports whether the atlas has filled past three quarters of its
+// available rows, so callers should keep per-glyph usage timestamps fresh for
+// an upcoming MakeRoom repack.
+func (a *Atlas) NearFull() bool { return a.bottom*4 >= a.top*3 }
+
 // Generation changes when the atlas is resized, reset or repacked, which
 // makes renderers create a new texture and upload all of it.
 func (a *Atlas) Generation() uint64 { return a.gen }

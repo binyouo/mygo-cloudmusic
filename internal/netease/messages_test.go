@@ -14,18 +14,22 @@ func TestDecodeMessage(t *testing.T) {
 	if c.AlbumID != 99 || c.Pic != "p" || c.Title != "新专辑" || c.Sub != "薛之谦" || !c.HasCard() {
 		t.Fatalf("push: %+v", c)
 	}
-	c = decodeMessage(`{"msg":"听这首","song":{"id":7,"name":"演员","artists":[{"name":"薛之谦"}],"album":{"id":2,"picUrl":"ap"}}}`)
-	if c.SongID != 7 || c.Pic != "ap" || c.Sub != "薛之谦" {
+	c = decodeMessage(`{"msg":"听这首","title":"分享单曲","song":{"id":7,"name":"演员","artists":[{"name":"薛之谦"}],"album":{"id":2,"picUrl":"ap"}}}`)
+	if c.SongID != 7 || c.Name != "演员" || c.Title != "分享单曲" || c.Pic != "ap" || c.Sub != "薛之谦" {
 		t.Fatalf("song: %+v", c)
 	}
+	c = decodeMessage(`{"msg":"","title":"分享专辑","album":{"id":9,"name":"boy","artist":{"name":"2hollis"},"picUrl":"al"}}`)
+	if c.AlbumID != 9 || c.Name != "boy" || c.Title != "分享专辑" || c.Pic != "al" || c.Sub != "2hollis" {
+		t.Fatalf("album: %+v", c)
+	}
 	c = decodeMessage(`{"msg":"","type":11,"mv":{"id":3,"name":"v","imgurl":"m"}}`)
-	if c.MVID != 3 || c.Pic != "m" || c.Text != "" {
+	if c.MVID != 3 || c.Name != "v" || c.Pic != "m" || c.Text != "" {
 		t.Fatalf("mv: %+v", c)
 	}
 	// A share wraps its card's JSON inside its own "msg" string: the card
 	// is what shows, not the JSON that carried it.
 	c = decodeMessage(`{"msg":"{\"id\":7,\"name\":\"演员\"}","title":"分享单曲","type":18}`)
-	if c.Text != "" || c.Title != "分享单曲" {
+	if c.Text != "" || c.Title != "分享单曲" || c.Name != "演员" {
 		t.Fatalf("nested: %+v", c)
 	}
 	if c := decodeMessage("就是一句话"); c.Text != "就是一句话" {

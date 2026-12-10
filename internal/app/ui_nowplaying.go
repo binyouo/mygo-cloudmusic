@@ -494,21 +494,26 @@ type npTab struct {
 	label string
 }
 
+var (
+	npProgramTabs        = []npTab{{paneProgram, "简介"}, {paneQueue, "待播清单"}, {paneComments, "评论"}}
+	npProgramCaptionTabs = []npTab{{paneProgram, "简介"}, {paneCaptions, "字幕"}, {paneQueue, "待播清单"}, {paneComments, "评论"}}
+	npSongTabs           = []npTab{{paneLyrics, "歌词"}, {paneStage, "律动"}, {paneQueue, "待播清单"}, {paneWall, "选歌"}, {paneComments, "评论"}}
+	npLocalSongTabs      = []npTab{{paneLyrics, "歌词"}, {paneStage, "律动"}, {paneQueue, "待播清单"}, {paneWall, "选歌"}}
+)
+
 // npTabs returns the tabs of Now Playing, in order, for what plays: ⌘1
 // chooses the first, ⌘2 the second, and on.
 func (a *app) npTabs() []npTab {
 	if tr := a.pl.Current(); tr != nil && tr.ProgramID != 0 {
-		tabs := []npTab{{paneProgram, "简介"}}
 		if a.captionsShown() {
-			tabs = append(tabs, npTab{paneCaptions, "字幕"})
+			return npProgramCaptionTabs
 		}
-		return append(tabs, npTab{paneQueue, "待播清单"}, npTab{paneComments, "评论"})
+		return npProgramTabs
 	}
-	tabs := []npTab{{paneLyrics, "歌词"}, {paneStage, "律动"}, {paneQueue, "待播清单"}, {paneWall, "选歌"}}
 	if tr := a.pl.Current(); tr != nil && tr.LocalPath == "" {
-		tabs = append(tabs, npTab{paneComments, "评论"})
+		return npSongTabs
 	}
-	return tabs
+	return npLocalSongTabs
 }
 
 func (a *app) paneTabs(c *ui.Context) {
@@ -757,7 +762,7 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 		state.lyricListJump = false
 	}
 	following := state.lyricGlide.pending
-	lag, took := state.lyricGlide.step(c, &state.lyricScroll, a.phone)
+	lag, took := state.lyricGlide.step(c, &state.lyricScroll, true)
 	if a.phone {
 		if took {
 			state.seeking, state.seekStamp, state.seekY = true, c.Now(), state.lyricScroll.Y
@@ -765,12 +770,7 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 		a.phoneLyricSeekWatch(c, state)
 	}
 
-	var scroll ui.Element
-	if a.phone {
-		scroll = ui.Column(c.Key("lyrics").Key(tr.ID)).Grow(1).MinHeight(0)
-	} else {
-		scroll = ui.Scroll(c.Key("lyrics")).Grow(1).TrackScroll(&state.lyricScroll).Padding(0, 8, h*0.5, 0)
-	}
+	scroll := ui.Column(c.Key("lyrics").Key(tr.ID)).Grow(1).MinHeight(0)
 	if !a.phone && !c.Preferences().ReduceMotion {
 		scroll.Transition(ui.ElementTransition{Duration: 500 * time.Millisecond, Enter: &ui.Motion{Y: 12}})
 	}
@@ -793,7 +793,7 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 			size = clampL((height-64)*0.09, 24, size)
 		}
 	}
-	a.timedLines(c, scroll, lines, pos, cur, lag, linesStyle{size: size, weight: 800, lineHeight: 1.25, quiet: quiet, state: state, depth: true, virtual: a.phone, listPadding: h * 0.5}, nil)
+	a.timedLines(c, scroll, lines, pos, cur, lag, linesStyle{size: size, weight: 800, lineHeight: 1.25, quiet: quiet, state: state, depth: true, virtual: true, listPadding: h * 0.5}, nil)
 	if a.phone && len(state.shareSel) > 0 {
 		a.phoneLyricSharePill(c, tr, state)
 	}
@@ -810,7 +810,7 @@ func (a *app) lyricsPaneWithState(c *ui.Context, tr *netease.Track, h float32, s
 		}
 		scroll.AnimatePose(ui.Pose{Fade: fade}, ui.Animation{Duration: 120 * time.Millisecond})
 	}
-	if a.phone && following {
+	if following {
 		state.lyricListJump = true
 	}
 	if !a.phone && state == &a.lyricPaneState && dim < .98 {
@@ -879,10 +879,10 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 	virtual := st.virtual
 	glide := &state.lyricGlide
 	now := c.Now()
-	// The build that first sees a new line on the phone holds the rows
-	// where the glide leaving has them, unposed, so the next build's
-	// poses take their lags at once.
-	glideDetect := virtual && a.phone && cur != state.lyricAt && state.lyricAt >= -1 && !seeking && !a.phonePlayerMoving
+	// The build that first sees a new line holds the rows where the glide
+	// leaving has them, unposed, so the next build's poses take their lags
+	// at once.
+	glideDetect := virtual && cur != state.lyricAt && state.lyricAt >= -1 && !seeking && !a.phonePlayerMoving
 	if virtual && !seeking && cur >= 0 && cur != state.lyricAt {
 		first, last := state.lyricList.Visible()
 		if cur < first || cur > last {
@@ -981,24 +981,25 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				if distance < 0 {
 					distance = -distance
 				}
+				// Two quantized radii keep blur caches hot across line changes:
+				// only rows crossing between distances 0, 1 and 2+ re-blur.
 				if a.phone {
-					// Two radii reach furthest: a line change re-renders
-					// only the caches that move between them.
 					blur = 0.8
 					if distance >= 2 {
 						blur = 1.8
 					}
 				} else {
-					blur = min(3, float32(distance)*0.65)
+					blur = 1.0
+					if distance >= 2 {
+						blur = 2.2
+					}
 				}
 			}
 			paintWords := func(text ui.Element) {
-				// The phone's sung line wipes bright across its words as
-				// Apple's do, painted rather than built; a line with
-				// words shows them joined, so turning lit doesn't reflow it.
-				// Choosing lines to share freezes the wipe: the lines read
-				// as they will be shared, plain.
-				if a.phone && st.depth {
+				// The sung line wipes bright across its words in frames that
+				// only paint, rather than rebuilding the view on every word;
+				// a line with words shows them joined so turning lit never reflows.
+				if st.depth {
 					switch {
 					case on && len(l.Words) > 0 && !selMode:
 						a.phoneLyricWords(c, l.Words, st, lang)
@@ -1008,29 +1009,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 						ui.Text(c, l.Text).Lang(lang).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(-0.4).TextColor(white)
 					}
 				} else if on && len(l.Words) > 0 {
-					// The line sung lights up word by word as it is sung.
-					var next time.Duration
-					ui.RichText(c.Key("words")).Lang(lang).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(-0.4).Children(func() {
-						for wi, wd := range l.Words {
-							span := max(50*time.Millisecond, wd.End-wd.Start)
-							elapsed := pos - wd.Start
-							lit := clamp01(float32(elapsed) / float32(span))
-							ui.Text(c.Key(wi), wd.Text).TextColor(white.Alpha(0.38 + 0.62*lit))
-							if elapsed >= span {
-								continue
-							}
-							delay := min(40*time.Millisecond, span-elapsed)
-							if elapsed < 0 {
-								delay = -elapsed
-							}
-							if next == 0 || delay < next {
-								next = delay
-							}
-						}
-					})
-					if pl.Playing() && next > 0 && !st.quiet && !a.phonePlayerMoving {
-						c.After(next)
-					}
+					a.phoneLyricWords(c, l.Words, st, lang)
 				} else {
 					ui.Text(c, l.Text).Lang(lang).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(-0.4).TextColor(white)
 				}
@@ -1039,7 +1018,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				}
 			}
 			text.AnimatePose(ui.Pose{Fade: 1 - alpha}, ui.Animation{Duration: fadeTime})
-			if a.phone && blurEnabled {
+			if blurEnabled {
 				// Cache the result of the blur, so moving or fading the line
 				// can composite it without another GPU blur pass.
 				if blur > 0 {
@@ -1053,9 +1032,6 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 					ink.Children(func() { paintWords(ink) })
 				})
 			} else {
-				if blur > 0 {
-					text.Blur(blur).Cache()
-				}
 				text.Children(func() { paintWords(text) })
 			}
 		})
@@ -1099,11 +1075,15 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 						if foot != nil {
 							foot()
 						}
-						tail := ui.ButtonBase(c.Key("tail-space")).Height(st.listPadding).Label("返回封面").OnClick(returnToCover)
-						if len(state.shareSel) > 0 {
-							// Under the share selection the tail leaves the
-							// mode instead of leaving the lyrics.
-							tail.Label("退出歌词分享").OnClick(func() { a.phoneLyricShareLeave(state) })
+						if a.phone {
+							tail := ui.ButtonBase(c.Key("tail-space")).Height(st.listPadding).Label("返回封面").OnClick(returnToCover)
+							if len(state.shareSel) > 0 {
+								// Under the share selection the tail leaves the
+								// mode instead of leaving the lyrics.
+								tail.Label("退出歌词分享").OnClick(func() { a.phoneLyricShareLeave(state) })
+							}
+						} else {
+							ui.Box(c.Key("tail-space")).Height(st.listPadding)
 						}
 					})
 					return
@@ -1152,7 +1132,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 	// Reflow can move the active line even while the playback position is fixed.
 	box := scroll.LayoutBounds()
 	viewport := ui.Point{X: box.W, Y: box.H}
-	if (cur != state.lyricAt || (a.phone && viewport != state.lyricViewport)) && !seeking {
+	if (cur != state.lyricAt || (virtual && viewport != state.lyricViewport)) && !seeking {
 		target := float32(0)
 		if active.Valid() {
 			// Where the glide is going, without where it still is.
@@ -1167,10 +1147,10 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 			}
 			target = lb.Y - box.Y + state.lyricScroll.Y - top
 		}
-		animate := !a.phone || state.lyricAt >= -1 && viewport == state.lyricViewport && !a.phonePlayerMoving
+		animate := state.lyricAt >= -1 && viewport == state.lyricViewport && !a.phonePlayerMoving
 		state.lyricAt, state.lyricViewport = cur, viewport
 		first, last := state.lyricList.Visible()
-		state.lyricGlide.to(c, &state.lyricScroll, min(max(0, target), state.lyricScroll.MaxY), animate, a.phone, cur, first, last)
+		state.lyricGlide.to(c, &state.lyricScroll, min(max(0, target), state.lyricScroll.MaxY), animate, virtual, cur, first, last)
 	}
 }
 
@@ -1246,10 +1226,25 @@ func (g *lyricGlide) to(c *ui.Context, s *ui.ScrollState, target float32, animat
 // stagger later, the next row first when the glide moves down the lines.
 func (g *lyricGlide) toPhone(c *ui.Context, s *ui.ScrollState, target float32, animate bool, cur, first, last int, now time.Time) {
 	// The rows hold where the glide already on the way has them.
+	amps := g.amps
+	delays := g.delays
+	if g.on {
+		amps = make(map[int]float64, max(8, last-first+5))
+		delays = make(map[int]time.Duration, max(8, last-first+5))
+	} else {
+		if amps == nil {
+			amps = make(map[int]float64, max(8, last-first+5))
+		} else {
+			clear(amps)
+		}
+		if delays == nil {
+			delays = make(map[int]time.Duration, max(8, last-first+5))
+		} else {
+			clear(delays)
+		}
+	}
 	oldLag := func(i int) float64 { return g.rowLag(i, now) }
 	shown := float64(s.Y) + oldLag(cur)
-	amps := map[int]float64{}
-	delays := map[int]time.Duration{}
 	for i := max(0, first-2); i <= last+2; i++ {
 		amps[i] = float64(s.Y) + oldLag(i) - float64(target)
 		if target > s.Y {
@@ -1369,6 +1364,9 @@ func (a *app) queuePane(c *ui.Context) {
 	order, at := pl.PlayOrder()
 	a.followQueueRow(&a.queueList, at)
 	a.queueList.Key = func(row int) any { return order[row] }
+	if a.phone {
+		a.queueList.MoveAnimation = &phoneReflowAnim
+	}
 	ui.List(c.Key("queue"), &a.queueList, len(order), func(r int) {
 		i := order[r]
 		tr := &pl.Queue()[i]
@@ -1387,7 +1385,8 @@ func (a *app) queuePane(c *ui.Context) {
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
-			a.cover(c, tr.Album.PicURL, 96, 42, 7)
+			cov := a.cover(c.Key("q-row-cov"), tr.Album.PicURL, 96, 42, 7)
+			a.phoneQueueCover(cov, i)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
 				a.artistLinks(c, tr, white.Alpha(0.55), white).FontSize(12.5).SingleLine()

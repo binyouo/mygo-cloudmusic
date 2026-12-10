@@ -427,6 +427,33 @@ func TestPhonePlayerOpenFrameBudget(t *testing.T) {
 	}
 }
 
+// Dimming a still page under the player reuses its canvas instead of redrawing the whole page on every frame.
+func TestPhonePlayerUnderlayFrameBudget(t *testing.T) {
+	a := newTestApp()
+	a.phone, a.phoneClosing = true, true
+	r := ui.NewRecorder(func(c *ui.Context) { a.phonePages(c, nil, true) }, ui.RecorderOptions{Width: 390, Height: 844})
+	defer r.Close()
+	a.phoneMorph.aim(1, r.Now(), 0)
+	for _, at := range []time.Duration{0, 16 * time.Millisecond, 32 * time.Millisecond, 48 * time.Millisecond} {
+		r.Frame(at)
+	}
+	dim := a.phoneUnderDim
+	redraws := 0
+	for _, at := range []time.Duration{64 * time.Millisecond, 80 * time.Millisecond, 96 * time.Millisecond} {
+		for _, canvas := range r.Frame(at).Canvases {
+			if canvas.W >= 390 && canvas.H >= 844 {
+				redraws++
+			}
+		}
+	}
+	if a.phoneUnderDim <= dim {
+		t.Fatal("the underlay did not dim during the transition")
+	}
+	if redraws > 0 {
+		t.Fatalf("dimming a still page redrew %d full-size canvases", redraws)
+	}
+}
+
 // Dismissing the lyrics player slides it over the app without rebuilding either view every frame.
 func TestPhoneLyricsDismissFrameBudget(t *testing.T) {
 	a := newTestApp()

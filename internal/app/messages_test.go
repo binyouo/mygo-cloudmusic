@@ -16,7 +16,7 @@ import (
 )
 
 // stubMessages keeps the loaders off the network: the inbox answers the
-// conversations given, histories none.
+// conversations given, histories and notification categories none.
 func stubMessages(convs []netease.Conversation) func() {
 	msgConversations = func(self int64, limit, offset int) ([]netease.Conversation, bool, error) {
 		if offset > 0 {
@@ -30,10 +30,26 @@ func stubMessages(convs []netease.Conversation) func() {
 	msgSend = func(self, uid int64, text string) (*netease.ChatMessage, error) {
 		return nil, errors.New("offline")
 	}
+	commentNotifications = func(uid int64, limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		return nil, 0, false, nil
+	}
+	mentionNotifications = func(limit, offset int) ([]netease.Notification, bool, error) {
+		return nil, false, nil
+	}
+	systemNotifications = func(limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		return nil, 0, false, nil
+	}
+	messageCounts = func() (netease.MessageCount, error) {
+		return netease.MessageCount{}, nil
+	}
 	return func() {
 		msgConversations = netease.Conversations
 		msgHistory = netease.MessageHistory
 		msgSend = netease.SendMessage
+		commentNotifications = netease.CommentNotifications
+		mentionNotifications = netease.MentionNotifications
+		systemNotifications = netease.SystemNotifications
+		messageCounts = netease.MessageCounts
 	}
 }
 
@@ -293,10 +309,14 @@ func TestMessagesFrames(t *testing.T) {
 		tg.msgs = []netease.ChatMessage{
 			{ID: 1, Time: 1_699_999_000_000, From: netease.User{UserID: 7, Nickname: "薛之谦"},
 				Content: netease.MessageContent{Text: "新歌《守村人》今天上线"}},
-			{ID: 2, Time: 1_699_999_500_000, From: netease.User{UserID: 7, Nickname: "薛之谦"},
-				Content: netease.MessageContent{Title: "新专辑", Sub: "薛之谦", AlbumID: 42}},
-			{ID: 3, Time: 1_700_000_000_000, FromMe: true, From: netease.User{UserID: 1},
+			{ID: 2, Time: 1_699_999_200_000, From: netease.User{UserID: 7, Nickname: "薛之谦"},
+				Content: netease.MessageContent{Title: "分享单曲", Name: "Sports car", Sub: "Tate McRae", SongID: 101}},
+			{ID: 3, Time: 1_699_999_500_000, From: netease.User{UserID: 7, Nickname: "薛之谦"},
+				Content: netease.MessageContent{Text: "顺便听听这张", Title: "新专辑", Name: "守村人", Sub: "薛之谦", AlbumID: 42}},
+			{ID: 4, Time: 1_700_000_000_000, FromMe: true, From: netease.User{UserID: 1},
 				Content: netease.MessageContent{Text: "新歌好听"}},
+			{ID: 5, Time: 1_700_000_100_000, FromMe: true, From: netease.User{UserID: 1},
+				Content: netease.MessageContent{Title: "分享专辑", Name: "boy", Sub: "2hollis", AlbumID: 88}},
 		}
 		return a
 	}
@@ -855,5 +875,194 @@ func TestThreadHeaderIsCompact(t *testing.T) {
 	}
 	if head.H > 52 {
 		t.Fatalf("the peer header is %.1f tall", head.H)
+	}
+}
+
+// Entering an unloaded conversation lands straight at the newest messages
+// once history arrives: previously the loading row was anchored in the same
+// FollowAnimation list, so initial load slid from the top, triggered an extra
+// older-page fetch, and snapped right-aligned rows on the second frame.
+func TestUnloadedThreadOpensAtEndWithoutJump(t *testing.T) {
+	defer stubMessages(nil)()
+	fetches := make(chan int64, 4)
+	msgHistory = func(self, uid int64, limit int, before int64) ([]netease.ChatMessage, bool, error) {
+		fetches <- before
+		return nil, false, nil
+	}
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgConvs = []netease.Conversation{{Peer: netease.User{UserID: 7, Nickname: "乐迷"}}}
+	a.open(route{page: pageMessages, id: 7})
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	// Render while still loading from the network.
+	tt.Frame()
+	if got := wait(t, fetches, "initial thread fetch"); got != -1 {
+		t.Fatalf("initial fetch before=%d, want -1", got)
+	}
+
+	msgs := make([]netease.ChatMessage, 30)
+	// NetEase returns newest first.
+	for i := range msgs {
+		n := 30 - i
+		msgs[i] = netease.ChatMessage{
+			ID:     int64(n),
+			FromMe: n%2 == 0,
+			Time:   1_700_000_000_000 + int64(n)*1000,
+			From:   netease.User{UserID: 7, Nickname: "乐迷"},
+			Content: netease.MessageContent{
+				Text: fmt.Sprintf("第 %d 条消息", n),
+			},
+		}
+	}
+	tg := a.thread(7)
+	tg.page.loading = false
+	a.applyThreadHistory(tg, 7, msgs, false, true)
+
+	// First frame with messages: newest message must already sit in view at its
+	// final position, with no glide animation from the top.
+	tt.Frame()
+	firstRect, ok := tt.Find("第 30 条消息")
+	if !ok {
+		t.Fatal("newest message missing on first loaded frame")
+	}
+	if firstRect.Y < 400 || firstRect.Y+firstRect.H > 800 {
+		t.Fatalf("newest message landed at y=%.1f..%.1f on first frame, want near bottom", firstRect.Y, firstRect.Y+firstRect.H)
+	}
+	if !tg.list.AtEnd() {
+		t.Fatal("list was not at the end on first loaded frame")
+	}
+	if tt.FramePending() {
+		t.Fatal("initial load started a follow animation instead of landing directly at the end")
+	}
+	// Second frame and after advancing: neither X nor Y should snap/jump.
+	tt.Frame()
+	secondRect, ok := tt.Find("第 30 条消息")
+	if !ok {
+		t.Fatal("newest message disappeared on second frame")
+	}
+	if math.Abs(float64(secondRect.X-firstRect.X)) > 1 || math.Abs(float64(secondRect.Y-firstRect.Y)) > 1 {
+		t.Fatalf("newest message jumped from (%.1f, %.1f) to (%.1f, %.1f)", firstRect.X, firstRect.Y, secondRect.X, secondRect.Y)
+	}
+	// Opening a full page at the bottom must not immediately fetch older history.
+	select {
+	case before := <-fetches:
+		t.Fatalf("initial open spuriously fetched older history before=%d", before)
+	default:
+	}
+}
+
+// Shared music cards display the song or album's actual name instead of the
+// generic share caption, keep a compact card width, and open their target on
+// click.
+func TestSharedMusicCardShowsNameAndOpens(t *testing.T) {
+	defer stubMessages(nil)()
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	tg := a.thread(7)
+	tg.peer = netease.User{UserID: 7, Nickname: "乐迷"}
+	tg.page.loaded = true
+	tg.msgs = []netease.ChatMessage{
+		{ID: 1, Time: 1_700_000_000_000, From: tg.peer,
+			Content: netease.MessageContent{Title: "分享单曲", Name: "Sports car", Sub: "Tate McRae", SongID: 101}},
+		{ID: 2, Time: 1_700_000_010_000, FromMe: true, From: netease.User{UserID: 1},
+			Content: netease.MessageContent{Title: "分享专辑", Name: "boy", Sub: "2hollis", AlbumID: 202}},
+	}
+	a.open(route{page: pageMessages, id: 7})
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	songCard, ok := tt.Find("Sports car")
+	if !ok {
+		t.Fatal("shared song card did not use the song's name")
+	}
+	if songCard.W > 300 {
+		t.Fatalf("standalone song card is too wide: %.1f", songCard.W)
+	}
+	albumCard, ok := tt.Find("boy")
+	if !ok {
+		t.Fatal("shared album card did not use the album's name")
+	}
+	tt.Frame()
+	albumCard2, _ := tt.Find("boy")
+	if math.Abs(float64(albumCard2.X-albumCard.X)) > 1 {
+		t.Fatalf("right-aligned album card snapped from x=%.1f to %.1f", albumCard.X, albumCard2.X)
+	}
+	if err := tt.Click("boy"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route != (route{page: pageAlbum, id: 202}) {
+		t.Fatalf("clicking shared album opened %+v, want album 202", a.route)
+	}
+}
+
+// 全部已读 is available on every message-center tab and clears private mail,
+// comments, @mentions, and notices together so the total badge drops to zero.
+func TestReadAllClearsAllMessageCategories(t *testing.T) {
+	defer stubMessages(nil)()
+	commentsRead := make(chan int64, 2)
+	mentionsRead := make(chan int, 2)
+	noticesRead := make(chan int64, 2)
+	commentNotifications = func(uid int64, limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		commentsRead <- before
+		return []netease.Notification{{ID: 10, Kind: netease.NoticeComment, Time: 300}}, 300, false, nil
+	}
+	mentionNotifications = func(limit, offset int) ([]netease.Notification, bool, error) {
+		mentionsRead <- offset
+		return []netease.Notification{{ID: 11, Kind: netease.NoticeMention, Time: 400}}, false, nil
+	}
+	systemNotifications = func(limit int, before int64) ([]netease.Notification, int64, bool, error) {
+		noticesRead <- before
+		return []netease.Notification{{ID: 12, Kind: netease.NoticeSystem, Time: 500}}, 500, false, nil
+	}
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.msgPage.loaded = true
+	a.msgConvs = []netease.Conversation{{Peer: netease.User{UserID: 7}, LastTime: 200, Unread: 1}}
+	a.msgCounts = netease.MessageCount{Comments: 2, Mentions: 1, Notices: 3}
+	a.countsLoaded = true
+	a.noticeStateFor(messageComments).page.loaded = true
+	a.noticeStateFor(messageComments).items = []netease.Notification{{ID: 10, Kind: netease.NoticeComment, Time: 300}}
+	if got := a.messageBadge(); got != 6 {
+		t.Fatalf("initial badge %d, want 6", got)
+	}
+
+	// Open the 评论 tab: 全部已读 must be present and click cleanly from there.
+	a.open(route{page: pageMessages, section: messageComments})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("全部已读"); err != nil {
+		t.Fatal(err)
+	}
+	if got := wait(t, commentsRead, "comments read"); got != -1 {
+		t.Fatalf("comments read before=%d, want -1", got)
+	}
+	if got := wait(t, mentionsRead, "mentions read"); got != 0 {
+		t.Fatalf("mentions read offset=%d, want 0", got)
+	}
+	if got := wait(t, noticesRead, "notices read"); got != -1 {
+		t.Fatalf("notices read before=%d, want -1", got)
+	}
+
+	// Apply the completion and verify every category's unread badge clears.
+	a.msgCleanupTimes = map[int64]int64{7: 200}
+	cleared := a.applyReadAllNotices([]noticePageResult{
+		{section: messageComments, items: []netease.Notification{{ID: 10, Kind: netease.NoticeComment, Time: 300}}, last: 300},
+		{section: messageMentions, items: []netease.Notification{{ID: 11, Kind: netease.NoticeMention, Time: 400}}},
+		{section: messageNotices, items: []netease.Notification{{ID: 12, Kind: netease.NoticeSystem, Time: 500}}, last: 500},
+	})
+	a.finishReadAll([]int64{7}, cleared, 0)
+	if cleared != 3 {
+		t.Fatalf("cleared %d notification categories, want 3", cleared)
+	}
+	if got := a.messageBadge(); got != 0 {
+		t.Fatalf("badge after 全部已读 = %d, want 0", got)
+	}
+	if a.settings.NoticeRead["comments"] != 300 || a.settings.NoticeRead["mentions"] != 400 || a.settings.NoticeRead["notices"] != 500 {
+		t.Fatalf("notice read marks not updated: %+v", a.settings.NoticeRead)
 	}
 }

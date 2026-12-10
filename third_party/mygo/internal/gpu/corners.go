@@ -33,7 +33,7 @@ const contExtent = 1.528665
 // curvedWeight times more: the curve is found there for each sample, by
 // regula falsi (0.5 ns a pixel).
 const (
-	pieceCost    = 16384
+	pieceCost    = 65536
 	curvedWeight = 6
 )
 

@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -209,24 +211,47 @@ func artImage(c *ui.Context, bmp *ui.Bitmap, radius, in float32) {
 	}
 }
 
+// clockTable caches formatted durations for 0:00..9:59 so steady frames
+// never allocate formatting track lengths or playback clocks.
+var clockTable = func() [600]string {
+	var t [600]string
+	for s := range t {
+		t[s] = fmt.Sprintf("%d:%02d", s/60, s%60)
+	}
+	return t
+}()
+
 // clock formats a duration as minutes and seconds.
 func clock(d time.Duration) string {
-	if d < 0 {
-		d = 0
+	if d <= 0 {
+		return clockTable[0]
 	}
 	s := int(d.Round(time.Second) / time.Second)
-	return fmt.Sprintf("%d:%02d", s/60, s%60)
+	if s < len(clockTable) {
+		return clockTable[s]
+	}
+	var buf [16]byte
+	b := strconv.AppendInt(buf[:0], int64(s/60), 10)
+	b = append(b, ':')
+	sec := s % 60
+	b = append(b, byte('0'+sec/10), byte('0'+sec%10))
+	return string(b)
 }
 
 // plays formats a play count as people in China read it.
 func plays(n float64) string {
+	var buf [32]byte
 	switch {
 	case n >= 1e8:
-		return fmt.Sprintf("%.1f亿", n/1e8)
+		b := strconv.AppendFloat(buf[:0], n/1e8, 'f', 1, 64)
+		b = append(b, "亿"...)
+		return string(b)
 	case n >= 1e4:
-		return fmt.Sprintf("%.0f万", n/1e4)
+		b := strconv.AppendInt(buf[:0], int64(math.Round(n/1e4)), 10)
+		b = append(b, "万"...)
+		return string(b)
 	default:
-		return fmt.Sprintf("%.0f", n)
+		return strconv.FormatInt(int64(math.Round(n)), 10)
 	}
 }
 

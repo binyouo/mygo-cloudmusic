@@ -29,21 +29,31 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 	p := a.pal
 	top, _ := a.insets(c)
 	pad := a.pagePadding()
+	scrollY := a.ps().Y
 	art := a.art.get(netease.Sized(d.cover, 400), true)
 	head := ui.Box(c.Key("detail-head")).Margin(-(top + pageGap), -pad, 0, -pad).
 		Clip().Background(ui.Hex("#343238")).TextColor(white)
+	a.phoneCardFrame(head, a.route)
 	in := artIn(head, bitmap(art))
+	// Start-only header title fades out in the first ~35% of the scroll collapse
+	// while scaling down subtly before the top-bar inline title fades in after ~50%.
+	headTitleFade := 1 - clamp01((scrollY-12)/28)
+	headTitleScale := lerp(1.0, 0.90, clamp01(scrollY/56))
 	head.Children(func() {
 		artImage(c, backdrop(art), 0, in)
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Background(ui.RGBA(0, 0, 0, 0.38))
 		// Over the absolute backdrop, which paints after flow children.
 		ui.Column(c).ZIndex(1).Padding(top+pageGap+12, pad, 26, pad).Gap(16).Children(func() {
 			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(112, 112).Radius(11).Shrink(0).Background(white.Alpha(0.12)).Children(func() {
+				artBox := ui.Box(c.Key("detail-art")).Size(112, 112).Radius(11).Shrink(0).Background(white.Alpha(0.12))
+				a.phoneNavArt(artBox, a.route)
+				artBox.Children(func() {
 					artImage(c, bitmap(art), 11, in)
 					if d.playCount > 0 {
-						ui.Row(c).Absolute().Top(6).Right(6).Padding(1, 6).Radius(999).Gap(3).AlignItems(ui.Center).
-							Background(ui.RGBA(0, 0, 0, 0.35)).Children(func() {
+						cnt := ui.Row(c.Key("detail-cnt")).Absolute().Top(6).Right(6).Padding(1, 6).Radius(999).Gap(3).AlignItems(ui.Center).
+							Background(ui.RGBA(0, 0, 0, 0.35))
+						a.phonePlayCount(cnt, a.route)
+						cnt.Children(func() {
 							ui.Icon(c, iconPlay).Size(7, 7)
 							ui.Text(c, plays(d.playCount)).FontSize(10).FontWeight(600).SingleLine()
 						})
@@ -53,40 +63,51 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 					if d.kicker != "" {
 						ui.Text(c, d.kicker).FontSize(11.5).FontWeight(650).TextColor(white.Alpha(0.72)).SingleLine()
 					}
-					ui.Text(c, d.title).FontSize(19).FontWeight(800).MaxLines(2).LineHeight(1.26)
-					if d.creator != "" {
-						row := func() {
-							if d.creatorAvatar != "" {
-								a.avatar(c, d.creatorAvatar, 20, white.Alpha(0.2))
+					titleTxt := ui.Text(c.Key("detail-title"), d.title).FontSize(19).FontWeight(800).MaxLines(2).LineHeight(1.26).
+						TransformOrigin(0, 0.5).Scale(headTitleScale, headTitleScale).Opacity(headTitleFade)
+					a.phoneNavTitle(titleTxt, a.route)
+					metaCol := ui.Column(c.Key("detail-meta")).MinWidth(0).Gap(6)
+					a.phoneDetailSecondaryFade(c, metaCol)
+					metaCol.Children(func() {
+						if d.creator != "" {
+							row := func() {
+								if d.creatorAvatar != "" {
+									a.avatar(c, d.creatorAvatar, 20, white.Alpha(0.2))
+								}
+								ui.Text(c, d.creator).FontSize(13).TextColor(white.Alpha(0.82)).SingleLine().Shrink(1).MinWidth(0)
+								if d.openCreator != nil {
+									ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
+								}
 							}
-							ui.Text(c, d.creator).FontSize(13).TextColor(white.Alpha(0.82)).SingleLine().Shrink(1).MinWidth(0)
 							if d.openCreator != nil {
-								ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
+								ui.ButtonBase(c.Key("creator")).AlignSelf(ui.Start).Gap(6).AlignItems(ui.Center).
+									Label(d.creator).OnClick(d.openCreator).Children(row)
+							} else {
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(row)
 							}
 						}
-						if d.openCreator != nil {
-							ui.ButtonBase(c.Key("creator")).AlignSelf(ui.Start).Gap(6).AlignItems(ui.Center).
-								Label(d.creator).OnClick(d.openCreator).Children(row)
-						} else {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(row)
+						if d.desc != "" {
+							descBtn := ui.ButtonBase(c.Key("desc")).AlignSelf(ui.Start).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).
+								Label("简介")
+							descBtn.Children(func() {
+								ui.Text(c, d.desc).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine().Shrink(1).MinWidth(0)
+								ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
+							})
+							if descBtn.Clicked() {
+								a.openPhoneDesc(d.title, d.desc, descBtn.Bounds(), 10)
+							}
 						}
-					}
-					if d.desc != "" {
-						ui.ButtonBase(c.Key("desc")).AlignSelf(ui.Start).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).
-							Label("简介").OnClick(func() { a.phoneDesc = d.desc }).Children(func() {
-							ui.Text(c, d.desc).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine().Shrink(1).MinWidth(0)
-							ui.Icon(c, iconForward).Size(11, 11).TextColor(white.Alpha(0.5))
-						})
-					}
-					if d.meta != "" {
-						ui.Text(c, d.meta).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine()
-					}
+						if d.meta != "" {
+							ui.Text(c, d.meta).FontSize(12).TextColor(white.Alpha(0.62)).SingleLine()
+						}
+					})
 				})
 			})
 			if d.actions != nil {
-				ui.Row(c).Height(40).Radius(20).
-					Material(liquidGlass{Kind: glassClear, OnDark: true}).
-					Children(d.actions)
+				actBar := ui.Row(c.Key("detail-actions")).Height(40).Radius(20).
+					Material(liquidGlass{Kind: glassClear, OnDark: true})
+				a.phoneDetailSecondaryFade(c, actBar)
+				actBar.Children(d.actions)
 			}
 		})
 	})
@@ -254,15 +275,18 @@ func (a *app) artistPhoneHeader(c *ui.Context, ar *netease.ArtistProfile, songs 
 	if photo == "" {
 		photo = ar.PicURL
 	}
-	ui.Box(c.Key("photo")).Width(w).Height(w*0.85).Margin(-(top + pageGap), -a.pagePadding(), 0, -a.pagePadding()).
-		TextColor(white).Children(func() {
+	photoBox := ui.Box(c.Key("photo")).Width(w).Height(w*0.85).Margin(-(top + pageGap), -a.pagePadding(), 0, -a.pagePadding()).
+		TextColor(white)
+	a.phoneNavArt(photoBox, a.route)
+	photoBox.Children(func() {
 		a.coverFill(c, photo, 800, 0)
 		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(w * 0.45).
 			LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 				{Color: ui.RGBA(0, 0, 0, 0), At: 0},
 				{Color: ui.RGBA(0, 0, 0, 0.6), At: 1},
 			}})
-		ui.Text(c, ar.Name).Absolute().Left(20).Bottom(14).FontSize(34).FontWeight(800).SingleLine()
+		nameTxt := ui.Text(c.Key("artist-title"), ar.Name).Absolute().Left(20).Right(82).Bottom(14).FontSize(34).FontWeight(800).SingleLine()
+		a.phoneNavTitle(nameTxt, a.route)
 		ui.ButtonBase(c.Key("play")).Absolute().Right(20).Bottom(12).Size(50, 50).Radius(25).Center().
 			Background(p.accent).Label("播放").TextColor(p.onAccent).OnClick(func() {
 			if a.pl.Shuffle() {
@@ -294,11 +318,11 @@ func (a *app) phonePill(c *ui.Context, icon *ui.SVG, text, label string) ui.Elem
 	if label == "" {
 		label = text
 	}
-	return ui.ButtonBase(c).Height(34).PaddingX(12).Gap(5).Radius(17).AlignItems(ui.Center).
+	return ui.ButtonBase(c).Height(40).PaddingX(14).Gap(6).Radius(20).AlignItems(ui.Center).
 		Background(p.hover).Label(label).Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).Size(14, 14).TextColor(p.text)
+			ui.Icon(c, icon).Size(15, 15).TextColor(p.text)
 		}
-		ui.Text(c, text).FontSize(13).FontWeight(600).TextColor(p.text).SingleLine()
+		ui.Text(c, text).FontSize(13.5).FontWeight(600).TextColor(p.text).SingleLine()
 	})
 }

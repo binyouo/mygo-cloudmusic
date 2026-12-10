@@ -49,12 +49,34 @@ func (a *app) messageTabs(c *ui.Context) {
 	}
 }
 
+// messageSectionBadges returns unread counts aligned with messageCategoryLabels
+// ([私信, 评论, @我, 通知]) so native iOS segmented tabs can show per-tab dots.
+func (a *app) messageSectionBadges() []int {
+	badges := make([]int, 4)
+	badges[0] = a.msgBadge()
+	server := []int{a.msgCounts.Comments, a.msgCounts.Mentions, a.msgCounts.Notices}
+	for i, section := range []messageSection{messageComments, messageMentions, messageNotices} {
+		unread := a.noticeUnread(section)
+		if a.countsLoaded && !a.noticeStateFor(section).page.loaded {
+			unread = server[i]
+		}
+		badges[i+1] = unread
+	}
+	return badges
+}
+
 // messageHeading is the page's title and category tabs, shared by its
 // loading, empty and loaded lists. On the phone, the compact top bar
 // carries the inline title and 全部已读, leaving the full row width to
-// the native segmented control.
+// the native segmented control (pinned in PhoneGlassTopBarView on iOS).
 func (a *app) messageHeading(c *ui.Context) {
 	if a.phone {
+		if a.chromeActive {
+			// Native iOS 26 PhoneGlassTopBarView pins the Liquid Glass segmented bar
+			// directly beneath the 44pt navigation bar; reserve exact resting height.
+			ui.Box(c.Key("message-tabs-slot")).Height(40).Margin(0, 0, 14, 0).AccessHidden(true)
+			return
+		}
 		ui.Row(c).Margin(0, 0, 14, 0).Children(func() {
 			a.messageTabs(c)
 		})
@@ -65,9 +87,6 @@ func (a *app) messageHeading(c *ui.Context) {
 	ui.Box(c).Margin(-6, 0, 14, 0).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 			a.messageTabs(c)
-			if a.route.section != messagePrivate {
-				return
-			}
 			ui.Box(c).Grow(1)
 			a.inboxRefreshButton(c)
 			label := "全部已读"
@@ -149,7 +168,14 @@ func (a *app) inboxPage(c *ui.Context) {
 			}
 		})
 	case len(visibleConversations(a.msgConvs)) == 0 && !a.msgPage.more:
-		ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+		emptyScroll := ui.Scroll(c.Key("inbox")).TrackScroll(scroll).Grow(1).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+		if a.phone {
+			a.msgRefresh.Refreshing = a.msgPage.loading
+			if emptyScroll.PullToRefresh(&a.msgRefresh) {
+				a.reloadMessages()
+			}
+		}
+		emptyScroll.Children(func() {
 			a.startMark(c)
 			defer a.endMark(c)
 			a.messageHeading(c)
@@ -257,7 +283,7 @@ func (a *app) noticesPage(c *ui.Context, section messageSection) {
 		})
 	default:
 		items := st.items
-		ui.List(c.Key("notices"), a.ls(), len(items)+2, func(i int) {
+		list := ui.List(c.Key("notices"), a.ls(), len(items)+2, func(i int) {
 			switch i {
 			case 0:
 				ui.Column(c).Children(func() {
@@ -273,6 +299,12 @@ func (a *app) noticesPage(c *ui.Context, section messageSection) {
 				a.noticeRow(c, &items[i-1])
 			}
 		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
+		if a.phone {
+			a.msgRefresh.Refreshing = st.page.loading
+			if list.PullToRefresh(&a.msgRefresh) {
+				a.loadNotifications(section, false)
+			}
+		}
 	}
 }
 
@@ -463,22 +495,39 @@ func (a *app) threadPage(c *ui.Context, uid int64) {
 			// The desktop header above already starts below the window strip.
 			listTop = 4
 		}
-		ui.List(c.Key("chat"), &t.list, len(msgs)+1, func(i int) {
-			if i == 0 {
-				a.threadTop(c, t)
-				return
-			}
-			a.messageRow(c, t, i-1)
-		}).Grow(1).MinHeight(0).Justify(ui.End).
-			Padding(listTop, pad, 4, pad)
-		if t.page.loaded {
-			if first, _ := t.list.Visible(); first == 0 && t.page.more && !t.page.loading {
-				a.loadThread(uid, true)
+		switch {
+		case !t.page.loaded && len(msgs) == 0:
+			// Keep the list unmounted until the first page arrives so it lays
+			// out directly at the bottom without FollowAnimation gliding from
+			// the loading placeholder.
+			ui.Column(c.Key("chat-loading")).Grow(1).MinHeight(0).Center().Gap(12).Padding(listTop, pad, 4, pad).Children(func() {
+				if t.page.err != "" {
+					ui.Text(c, t.page.err).FontSize(13).TextColor(p.muted)
+					if a.settingButton(c, "retry", "重试", false).Clicked() {
+						a.loadThread(uid, false)
+					}
+				} else {
+					ui.Text(c, "正在加载…").FontSize(12.5).TextColor(p.muted)
+				}
+			})
+		default:
+			ui.List(c.Key(uid), &t.list, len(msgs)+1, func(i int) {
+				if i == 0 {
+					a.threadTop(c, t)
+					return
+				}
+				a.messageRow(c, t, i-1)
+			}).Grow(1).MinHeight(0).Justify(ui.End).
+				Padding(listTop, pad, 4, pad)
+			if t.page.loaded {
+				if first, last := t.list.Visible(); last >= first && first == 0 && t.page.more && !t.page.loading {
+					a.loadThread(uid, true)
+				}
 			}
 		}
 		a.msgComposer(c, t)
 	})
-	if !t.page.loaded && !t.page.loading {
+	if !t.page.loaded && !t.page.loading && t.page.err == "" {
 		a.loadThread(uid, false)
 	}
 }
@@ -508,17 +557,23 @@ func (a *app) messageRow(c *ui.Context, t *msgThread, i int) {
 	p := a.pal
 	m := &t.msgs[i]
 	cell := ui.Column(c).Padding(0, 0, 4, 0)
-	// A row takes the cell's measured width where the cell stretches it —
-	// and where it does not, a sane share of the window: CJK text's
-	// min-content is a character, and a row left at it stacks a message
-	// vertically.
+	// A row takes the cell's measured width once laid out, and the viewport's
+	// content width on its first frame so bubbles land at their final width
+	// immediately instead of snapping after the first layout pass.
 	winW, _ := c.Size()
-	rowW := max(cell.LayoutBounds().W, min(winW-2*a.pagePadding(), 480))
+	availW := winW - 2*a.pagePadding()
+	if !a.phone {
+		availW -= sidebarWidth + 1
+	}
+	rowW := cell.LayoutBounds().W
+	if rowW <= 0 {
+		rowW = max(availW, 240)
+	}
 	cell.Children(func() {
 		if i == 0 || m.Time-t.msgs[i-1].Time > 5*60*1000 {
 			ui.Text(c, chatTime(m.Time, c.Now())).FontSize(11).TextColor(p.faint).AlignSelf(ui.Center).Padding(8, 0, 10, 0)
 		}
-		row := ui.Row(c).AlignItems(ui.End).Gap(8).Padding(2, 0).MinWidth(rowW - 2)
+		row := ui.Row(c).AlignItems(ui.End).AlignSelf(ui.Stretch).Gap(8).Padding(2, 0)
 		if m.FromMe {
 			row.Justify(ui.End)
 		}
@@ -543,6 +598,7 @@ func (a *app) messageRow(c *ui.Context, t *msgThread, i int) {
 func (a *app) msgBubble(c *ui.Context, m *netease.ChatMessage, rowW float32) {
 	p := a.pal
 	ct := &m.Content
+	text := strings.TrimSpace(ct.Text)
 	bg, fg := p.hover, p.text
 	radii := [4]float32{16, 16, 16, 4}
 	if m.FromMe {
@@ -557,65 +613,124 @@ func (a *app) msgBubble(c *ui.Context, m *netease.ChatMessage, rowW float32) {
 	if limit <= 0 {
 		limit = 240
 	}
+	cardW := min(0.76*max(0, rowW-34), 296)
+	if cardW <= 0 {
+		cardW = 240
+	}
+	// A standalone shared song, album or playlist renders directly as a single
+	// card bubble without an outer wrapper box.
+	if ct.HasCard() && text == "" {
+		a.msgShareCard(c, ct, cardW, radii, false, fg)
+		return
+	}
 	bw := limit
-	if !ct.HasCard() && ct.Text != "" {
-		if tw, _ := c.MeasureText(0, ui.Span{Text: ct.Text, Size: 14}); tw > 0 {
+	if text != "" {
+		if tw, _ := c.MeasureText(0, ui.Span{Text: text, Size: 14}); tw > 0 {
 			bw = min(tw+24, limit)
+		}
+		if ct.HasCard() {
+			bw = min(max(bw, cardW), max(limit, cardW))
 		}
 	}
 	bub := ui.Column(c).Width(bw).MinWidth(0).Shrink(0).Clip().
-		Padding(9, 12).Gap(7).Background(bg).Radius(radii[0], radii[1], radii[2], radii[3])
+		Padding(9, 12).Gap(8).Background(bg).Radius(radii[0], radii[1], radii[2], radii[3])
 	bub.Children(func() {
-		if text := strings.TrimSpace(ct.Text); text != "" {
+		if text != "" {
 			ui.Text(c, text).FontSize(14).LineHeight(1.45).TextColor(fg).Selectable()
 		}
-		if !ct.HasCard() {
-			return
-		}
-		label := msgCardTitle(ct)
-		card := ui.ButtonBase(c.Key("card")).Padding(6).Radius(10).Gap(9).AlignItems(ui.Center).AlignSelf(ui.Stretch).FocusRing(false).Label(label)
-		card.Background(fg.Alpha(0.10))
-		if card.Pressed() || card.Hovered() {
-			card.Background(fg.Alpha(0.18))
-		}
-		card.Children(func() {
-			if ct.Pic != "" {
-				a.cover(c, ct.Pic, 120, 42, 8)
-			}
-			ui.Column(c).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(fg).SingleLine()
-				sub := ""
-				if ct.Text != "" {
-					// With words leading the card, the title moves to the sub.
-					sub = ct.Title
-				}
-				if ct.Sub != "" {
-					if sub != "" {
-						sub += " · "
-					}
-					sub += ct.Sub
-				}
-				if sub != "" {
-					ui.Text(c, sub).FontSize(11).TextColor(fg.Alpha(0.72)).SingleLine()
-				}
-			})
-			ui.Icon(c, iconForward).Size(13, 13).TextColor(fg.Alpha(0.5)).Shrink(0)
-		})
-		if card.Clicked() {
-			a.openMsgCard(ct)
+		if ct.HasCard() {
+			a.msgShareCard(c, ct, 0, [4]float32{10, 10, 10, 10}, true, fg)
 		}
 	})
 }
 
-// msgCardTitle is the name the card leads with: what it names, or the
-// kind of content it is.
-func msgCardTitle(ct *netease.MessageContent) string {
-	if ct.Text != "" {
-		return ct.Text
+// msgShareCard renders a shared song, album, playlist or other release card:
+// either directly as a standalone chat bubble or embedded under message text.
+func (a *app) msgShareCard(c *ui.Context, ct *netease.MessageContent, width float32, radii [4]float32, embedded bool, bubbleFG ui.Color) {
+	p := a.pal
+	title := msgCardTitle(ct)
+	sub := strings.TrimSpace(ct.Sub)
+	kind := msgCardKind(ct)
+	if kind == title {
+		kind = ""
 	}
+	isSong := ct.SongID != 0
+	current := isSong && a.pl.Current() != nil && a.pl.Current().ID == ct.SongID
+	playing := current && a.pl.Playing()
+
+	var card ui.Element
+	if embedded {
+		card = ui.ButtonBase(c.Key("card")).Padding(8, 10).Gap(10).Justify(ui.Start).AlignItems(ui.Center).
+			AlignSelf(ui.Stretch).Radius(radii[0], radii[1], radii[2], radii[3]).FocusRing(false).Label(title)
+		card.Background(bubbleFG.Alpha(0.10))
+		if card.Pressed() || card.Hovered() {
+			card.Background(bubbleFG.Alpha(0.18))
+		}
+	} else {
+		card = ui.ButtonBase(c.Key("card")).Width(width).MinWidth(0).Shrink(0).Padding(10, 12).Gap(11).
+			Justify(ui.Start).AlignItems(ui.Center).Radius(radii[0], radii[1], radii[2], radii[3]).
+			Background(p.hover).Border(1, p.hairline).FocusRing(false).Label(title)
+		if a.phone {
+			phonePressScale(c, card, 0.98)
+		}
+		if card.Pressed() || card.Hovered() {
+			card.Background(p.press)
+		}
+	}
+
+	titleFG, subFG, kindFG := p.text, p.muted, p.faint
+	coverSize, coverRadius := float32(52), float32(8)
+	if embedded {
+		titleFG, subFG, kindFG = bubbleFG, bubbleFG.Alpha(0.76), bubbleFG.Alpha(0.56)
+		coverSize, coverRadius = 44, 7
+	}
+	showCover := ct.Pic != "" || ct.SongID != 0 || ct.AlbumID != 0 || ct.PlaylistID != 0 || ct.ArtistID != 0 || ct.ProgramID != 0
+
+	card.Children(func() {
+		if showCover {
+			a.cover(c, ct.Pic, 160, coverSize, coverRadius).Shrink(0)
+		}
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(titleFG).SingleLine()
+			if sub != "" {
+				ui.Text(c, sub).FontSize(12).TextColor(subFG).SingleLine()
+			}
+			if kind != "" {
+				ui.Text(c, kind).FontSize(10.5).TextColor(kindFG).SingleLine()
+			}
+		})
+		if isSong {
+			btnSize := float32(28)
+			btnBG, iconFG := p.accent.Alpha(0.14), p.accent
+			if current {
+				btnBG, iconFG = p.accent, p.onAccent
+			}
+			if embedded {
+				btnSize = 26
+				btnBG, iconFG = bubbleFG.Alpha(0.16), bubbleFG
+			}
+			icon := iconPlay
+			if playing {
+				icon = iconPause
+			}
+			ui.Box(c).Size(btnSize, btnSize).Radius(btnSize / 2).Background(btnBG).Center().Shrink(0).Children(func() {
+				ic := ui.Icon(c, icon).Size(12, 12).TextColor(iconFG)
+				if !playing {
+					ic.Margin(0, 0, 0, 1.5)
+				}
+			})
+		} else {
+			ui.Icon(c, iconForward).Size(13, 13).TextColor(kindFG).Shrink(0)
+		}
+	})
+	if card.Clicked() {
+		a.openMsgCard(ct)
+	}
+}
+
+// msgCardKind is the short content type shown beside a shared card.
+func msgCardKind(ct *netease.MessageContent) string {
 	switch {
-	case ct.Title != "":
-		return ct.Title
 	case ct.SongID != 0:
 		return "单曲"
 	case ct.AlbumID != 0:
@@ -629,7 +744,23 @@ func msgCardTitle(ct *netease.MessageContent) string {
 	case ct.RadioID != 0:
 		return "电台"
 	case ct.MVID != 0:
-		return "视频"
+		return "MV"
+	}
+	return ""
+}
+
+// msgCardTitle is the name the card leads with: the shared item's own name,
+// its caption, or the kind of content it is.
+func msgCardTitle(ct *netease.MessageContent) string {
+	switch {
+	case ct.Name != "":
+		return ct.Name
+	case ct.SongName != "":
+		return ct.SongName
+	case ct.Title != "":
+		return ct.Title
+	case msgCardKind(ct) != "":
+		return msgCardKind(ct)
 	}
 	return "查看"
 }
@@ -645,7 +776,13 @@ func (a *app) openMsgCard(ct *netease.MessageContent) {
 		a.open(route{page: pageArtist, id: ct.ArtistID})
 	case ct.RadioID != 0:
 		a.open(route{page: pagePodcast, id: ct.RadioID})
+	case ct.ProgramID != 0:
+		a.toast = "请在播客页面查看该节目"
 	case ct.SongID != 0:
+		if a.pl.Current() != nil && a.pl.Current().ID == ct.SongID {
+			a.pl.TogglePlay()
+			return
+		}
 		a.playMsgSong(ct.SongID)
 	case ct.MVID != 0:
 		a.toast = "暂不支持打开视频"
@@ -712,6 +849,10 @@ func (a *app) msgComposer(c *ui.Context, t *msgThread) {
 func msgPreview(ct *netease.MessageContent, fromMe bool) string {
 	text := strings.TrimSpace(ct.Text)
 	if text == "" {
+		name := ct.Name
+		if name == "" {
+			name = ct.SongName
+		}
 		switch {
 		case ct.SongID != 0:
 			text = "[单曲]"
@@ -729,6 +870,9 @@ func msgPreview(ct *netease.MessageContent, fromMe bool) string {
 			text = "[" + ct.Title + "]"
 		default:
 			text = "[消息]"
+		}
+		if name != "" {
+			text += " " + name
 		}
 	}
 	if fromMe {

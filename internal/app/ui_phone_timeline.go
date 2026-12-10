@@ -3,6 +3,7 @@ package app
 import (
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -13,6 +14,7 @@ type phoneScrubGesture struct {
 	level         barState
 	held          bool
 	value, slider float64
+	lastRate      float64
 	x, startY     float32
 }
 
@@ -41,6 +43,9 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 		scrub.slider = a.pl.Position().Seconds()
 		bar := ui.SliderBase(c.Key("seek"), &scrub.slider, 0, max(dur, 1)).
 			Height(34).Shrink(0).Label("播放进度").Cursor(ui.CursorPointer).Disabled(dur <= 0)
+		if b := bar.LayoutBounds(); b.Y > 0 {
+			a.chromeScrubberTopY = b.Y
+		}
 		// Own both drag axes while the slider stays in place. In the
 		// vertical direction this keeps the sheet from taking the press.
 		bar.Draggable(&scrub.offset, ui.DraggableOptions{Bounds: &ui.Rect{}, Rigid: true})
@@ -50,9 +55,14 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 		case held:
 			x, y, _ := bar.PointerPosition()
 			if !scrub.held {
-				scrub.held, scrub.startY, scrub.value = true, y, scrub.slider
+				scrub.held, scrub.startY, scrub.value, scrub.lastRate = true, y, scrub.slider, 1
+				mygo.Haptics.Light()
 			} else if width := bar.LayoutBounds().W; width > 0 {
 				rate := phoneScrubRate(abs32(y - scrub.startY))
+				if rate != scrub.lastRate {
+					scrub.lastRate = rate
+					mygo.Haptics.Selection()
+				}
 				delta := float64((x-scrub.x)/width) * dur * rate
 				scrub.value = min(dur, max(0, scrub.value+delta))
 			}
@@ -66,9 +76,9 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 			a.seekFromScrubber(scrub.slider, true)
 		}
 
-		thickness := float32(3)
+		thickness := float32(4)
 		if scrub.held {
-			thickness = 9
+			thickness = 10
 		}
 		thickness = bar.AnimateTo("thickness", thickness, ui.Animation{Spring: npDragSpring})
 		smoking := a.scrubSmoke(c, bar, glow.A > 0, scrub.held)
@@ -78,19 +88,23 @@ func (a *app) phoneTimeline(c *ui.Context, tr *netease.Track, glow ui.Color) {
 				at = scrub.value
 			}
 			track := ui.Rect{X: r.X, Y: r.Y + (r.H-thickness)/2, W: r.W, H: thickness}
-			p.Fill(track, white.Alpha(0.19), thickness/2)
+			p.Fill(track, white.Alpha(0.22), thickness/2)
 			if got, ok := a.pl.Downloaded(); ok && got < 1 {
 				buffered := track
 				buffered.W *= clamp01(float32(got))
-				p.Fill(buffered, white.Alpha(0.11), thickness/2)
+				p.Fill(buffered, white.Alpha(0.14), thickness/2)
 			}
 			track.W *= float32(min(at/max(dur, 1), 1))
 			if track.W > 0 {
 				if smoking > 0.01 {
 					a.paintScrubSmoke(p, track, track.X+track.W, white, glow, smoking, &scrub.level)
 				} else {
-					p.Fill(track, white.Alpha(0.94), min(thickness, track.W)/2)
+					p.Fill(track, white.Alpha(0.95), min(thickness, track.W)/2)
 				}
+			}
+			if scrub.held && r.W > 0 {
+				// Crisp rim highlight along the expanded glass track while scrubbing.
+				p.Stroke(ui.Rect{X: r.X, Y: r.Y + (r.H-thickness)/2, W: r.W, H: thickness}, white.Alpha(0.26), 0.75, thickness/2)
 			}
 			if smoking > 0.01 && (a.pl.Playing() || smoking < 1) {
 				p.After(time.Second / 30)

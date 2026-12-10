@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 type npCoverMatch struct{ track int64 }
@@ -31,10 +32,6 @@ type phoneMorph struct {
 
 var phoneMorphSpring = ui.SpringOptions{Duration: 325 * time.Millisecond, Bounce: 0.2, Precision: 0.002}
 
-// phoneStagedPose is one staged group's pose at the morph's progress: it
-// fades in over the window from, to of the sheet's travel, drifting up by
-// drift as it shows, and runs in reverse as the sheet closes. Nothing at
-// rest, and nothing while a pull or a ride drives the reveal by hand.
 func (a *app) phoneStagedPose(c *ui.Context, from, to, drift float32) (ui.Pose, ui.Animation) {
 	if c.Preferences().ReduceMotion || a.phoneMiniAxis == phoneAxisY || a.phoneSheetAxis == phoneAxisY ||
 		a.phonePullOpen || a.phoneClosingRides {
@@ -44,19 +41,20 @@ func (a *app) phoneStagedPose(c *ui.Context, from, to, drift float32) (ui.Pose, 
 		return ui.Pose{}, ui.Animation{}
 	}
 	k := clamp01(float32(a.phoneMorph.k(c.Now())))
-	fade := 1 - smoothstep(from, to, k)
+	var fade float32
+	if a.phoneClosing {
+		// Closing: end-only groups fade out in the first ~30% of travel.
+		fade = 1 - smoothstep(0.68, 0.98, k)
+	} else {
+		// Opening: end-only groups fade in once ~48% of motion completes.
+		fade = 1 - smoothstep(max(0.46, from), to, k)
+	}
 	if fade >= 1 {
-		// The reveal's first frames: a whisper of the groups stays painted
-		// so their text shapes here, at the morph's slow start, not
-		// mid-flight, where shaping them costs a dropped frame.
 		fade = 0.996
 	}
 	return ui.Pose{Y: drift * fade, Fade: fade}, ui.Animation{Duration: time.Nanosecond}
 }
 
-// phoneControlsReveal is the transport stack's pose: like the staged
-// groups', but a beat behind them, and riding the pull's progress too,
-// where the tools lag the rest of the sheet's inside.
 func (a *app) phoneControlsReveal(c *ui.Context) (ui.Pose, ui.Animation) {
 	if c.Preferences().ReduceMotion {
 		return ui.Pose{}, ui.Animation{}
@@ -67,7 +65,12 @@ func (a *app) phoneControlsReveal(c *ui.Context) (ui.Pose, ui.Animation) {
 		return ui.Pose{}, ui.Animation{}
 	}
 	k := clamp01(float32(a.phoneMorph.k(c.Now())))
-	fade := 1 - smoothstep(0.55, 0.92, k)
+	var fade float32
+	if a.phoneClosing && !hand {
+		fade = 1 - smoothstep(0.70, 0.98, k)
+	} else {
+		fade = 1 - smoothstep(0.50, 0.94, k)
+	}
 	if fade <= 0 && !hand {
 		return ui.Pose{}, ui.Animation{}
 	}
@@ -81,11 +84,66 @@ func (a *app) phoneControlsReveal(c *ui.Context) (ui.Pose, ui.Animation) {
 // from rest fades the inside out where it stands; a pull let go short of
 // its mark eases home on a timer, the channel carrying it the rest of the
 // way.
+// phoneDragCard computes the 1:1 downward-dragged player card rect, corner
+// radius, and scale from the current pull offset.
+func (a *app) phoneDragCard(full ui.Rect) (box ui.Rect, radius, scale float32) {
+	dragT := clamp01(a.phonePull.Y / 240)
+	scale = lerp(1, 0.82, dragT)
+	w, h := full.W*scale, full.H*scale
+	box = ui.Rect{
+		X: full.X + (full.W-w)*0.5,
+		Y: full.Y + a.phonePull.Y*0.58 + (full.H-h)*0.18,
+		W: w,
+		H: h,
+	}
+	radius = lerp(0, 32, dragT)
+	return box, radius, scale
+}
+
+// phoneRectInBox maps a full-screen layout rect affinely into a shrunken or
+// translated player card so cover, title, and controls never drift out of it.
+func phoneRectInBox(rc, full, box ui.Rect) ui.Rect {
+	sx, sy := box.W/max(1, full.W), box.H/max(1, full.H)
+	return ui.Rect{
+		X: box.X + (rc.X-full.X)*sx,
+		Y: box.Y + (rc.Y-full.Y)*sy,
+		W: rc.W * sx,
+		H: rc.H * sy,
+	}
+}
+
 func (a *app) phoneContentReveal(c *ui.Context, closing, wide bool) (ui.Pose, ui.Animation) {
 	if c.Preferences().ReduceMotion {
 		return ui.Pose{}, ui.Animation{}
 	}
-	if a.phoneMiniAxis == phoneAxisY || a.phoneSheetAxis == phoneAxisY || a.phonePullOpen || closing && a.phoneClosingRides {
+	winW, winH := c.Size()
+	full := ui.Rect{W: winW, H: winH}
+	if a.phoneSheetAxis == phoneAxisY && !closing {
+		box, _, sc := a.phoneDragCard(full)
+		return ui.Pose{X: box.X, Y: box.Y, Scale: sc, Fade: clamp01(a.phonePull.Y/360) * 0.45},
+			ui.Animation{Duration: time.Nanosecond}
+	}
+	if a.phoneDragBox.W > 0 {
+		now := c.Now()
+		k := float32(a.phoneMorph.k(now))
+		if closing {
+			u := clamp01(k / max(0.001, a.phoneDragStartK))
+			from := a.phonePlatter
+			if from.W <= 0 || from.H <= 0 {
+				from = ui.Rect{Y: winH, W: winW, H: phoneMiniSize}
+			}
+			box := phoneMorphRect(from, a.phoneDragBox, u)
+			sc := box.W / max(1, full.W)
+			return ui.Pose{X: box.X, Y: box.Y, Scale: sc, Fade: 1 - smoothstep(0.65, 0.98, u)},
+				ui.Animation{Duration: time.Nanosecond}
+		}
+		u := clamp01((k - a.phoneDragStartK) / max(0.001, 1-a.phoneDragStartK))
+		box := phoneMorphRect(a.phoneDragBox, full, u)
+		sc := box.W / max(1, full.W)
+		return ui.Pose{X: box.X, Y: box.Y, Scale: sc, Fade: (1 - u) * 0.35},
+			ui.Animation{Duration: time.Nanosecond}
+	}
+	if a.phoneMiniAxis == phoneAxisY || a.phonePullOpen || closing && a.phoneClosingRides {
 		k := clamp01(float32(a.phoneMorph.k(c.Now())))
 		return ui.Pose{Y: a.phoneMorphTravel(c) * (1 - k), Fade: 1 - smoothstep(0.35, 0.8, k)},
 			ui.Animation{Duration: time.Nanosecond}
@@ -173,12 +231,16 @@ func (a *app) phoneNowPlaying(c *ui.Context, tr *netease.Track) bool {
 	art, tint := a.prepareNowPlayingArt(c, tr)
 	now, reduced := c.Now(), c.Preferences().ReduceMotion
 	if a.phoneOpening {
-		a.phoneMorph.aim(1, now, 0)
+		if a.phoneMorph.k(now) > 0.005 {
+			a.phoneMorph.retarget(1, now)
+		} else {
+			a.phoneMorph.aim(1, now, 0)
+		}
 		a.phoneOpening = false
 	}
 	player := ui.Column(c.Key("phone-playing")).Absolute().Top(0).Left(0).Right(0).Bottom(0).TransformOrigin(0, 0)
 	miniPull := a.phoneMiniAxis == phoneAxisY
-	if !miniPull && !a.phoneClosing && a.phoneSheet == phoneSheetClosed {
+	if !miniPull && a.phoneSheet == phoneSheetClosed {
 		a.phonePartDrag(c, "surface", player, 0)
 	}
 	closing := a.phoneClosing
@@ -193,8 +255,10 @@ func (a *app) phoneNowPlaying(c *ui.Context, tr *netease.Track) bool {
 			return true
 		}
 	}
-	if miniPull || closing {
+	if miniPull {
 		player.IgnoreInput(true).AccessHidden(true)
+	} else if closing {
+		player.AccessHidden(true)
 	}
 	if !reduced && !morph.settled(now) {
 		delay := morph.end.Sub(now)
@@ -208,22 +272,50 @@ func (a *app) phoneNowPlaying(c *ui.Context, tr *netease.Track) bool {
 	if morph.settled(now) && !closing {
 		// Home: the tap-open staging and the pull's handoff are spent.
 		a.phoneStaged, a.phonePullOpen = false, false
+		a.phoneDragBox, a.phoneDragRadius, a.phoneDragStartK, a.phoneDragScale = ui.Rect{}, 0, 0, 1
 	}
 	from := a.phonePlatter
 	if from.W <= 0 || from.H <= 0 {
 		from = ui.Rect{Y: winH, W: winW, H: phoneMiniSize}
 	}
+	a.phoneSurfaceAlpha = 1
 	shape := func(r ui.Rect, at time.Time) (box ui.Rect, radius, alpha float32, sheetMoving bool) {
 		if reduced {
+			a.phoneDragScale = 1
 			return r, 0, 1, false
 		}
-		// The spring's own overshoot stays in: closing, the sheet dips a
-		// little past the capsule and comes back — the quick spring's
-		// landing bounce. Only the fades clamp.
-		k := float32(morph.k(at))
+		if a.phoneSheetAxis == phoneAxisY && !closing {
+			// 1:1 downward finger drag: panel follows finger and shrinks smoothly toward 0.82.
+			box, radius, a.phoneDragScale = a.phoneDragCard(r)
+			a.phoneDragBox = box
+			a.phoneDragRadius = radius
+			alpha = 1
+			sheetMoving = true
+			return
+		}
+		a.phoneDragScale = 1
+		if a.phoneDragBox.W > 0 {
+			k := float32(morph.k(at))
+			if closing {
+				u := clamp01(k / max(0.001, a.phoneDragStartK))
+				box = phoneMorphRect(from, a.phoneDragBox, u)
+				radius = lerp(phoneMiniRadius, a.phoneDragRadius, u)
+				alpha = smoothstep(0, 0.03, u)
+			} else {
+				u := clamp01((k - a.phoneDragStartK) / max(0.001, 1-a.phoneDragStartK))
+				box = phoneMorphRect(a.phoneDragBox, r, u)
+				radius = lerp(a.phoneDragRadius, 0, u)
+				alpha = 1
+			}
+			sheetMoving = !morph.settled(at) || moving
+			return
+		}
+		k := clamp01(float32(morph.k(at)))
 		box = phoneMorphRect(from, r, k)
 		radius = lerp(phoneMiniRadius, 44, k) * (1 - smoothstep(0.92, 1, k))
-		alpha = smoothstep(0, 0.18, clamp01(k))
+		// Keep the expanding panel opaque throughout its rise across the page,
+		// stepping clear only at k→0 where it seats onto the mini-player capsule.
+		alpha = smoothstep(0, 0.03, k)
 		sheetMoving = !morph.settled(at) || moving
 		return
 	}
@@ -231,7 +323,7 @@ func (a *app) phoneNowPlaying(c *ui.Context, tr *netease.Track) bool {
 	player.Children(func() {
 		surface := ui.Column(c.Key("player-surface")).Fill().TextColor(white)
 		a.phonePlayingContent(c, surface, tr, art, tint, shape, closing)
-		a.phoneCoverGhost(c, tr, art, morph)
+		a.phoneCoverGhost(c, tr, art, morph, shape)
 	})
 	return moving
 }
@@ -244,7 +336,9 @@ func (a *app) phoneMorphArtwork(c *ui.Context, box ui.Element, thumbnail bool) {
 		}
 		return
 	}
-	a.phoneCoverRect = ui.Rect{}
+	if !a.chromeActive {
+		a.phoneCoverRect = ui.Rect{}
+	}
 	if a.phoneGhostLive {
 		box.Opacity(0)
 		c.AnimationFrame()
@@ -259,15 +353,20 @@ func (a *app) phoneThumbBitmap(tr *netease.Track) *ui.Bitmap {
 	return bitmap(a.art.art[netease.Sized(url, 600)+"#backdrop"])
 }
 
-func (a *app) phoneCoverGhost(c *ui.Context, tr *netease.Track, art *artwork, morph phoneMorph) {
-	if !a.phoneGhostLive || a.phoneCoverRect.W <= 0 {
+func (a *app) phoneCoverGhost(c *ui.Context, tr *netease.Track, art *artwork, morph phoneMorph, shape func(r ui.Rect, at time.Time) (ui.Rect, float32, float32, bool)) {
+	if !a.phoneGhostLive {
 		return
 	}
 	mini, expanded := a.phoneMiniArt, a.phoneCoverRect
+	if expanded.W <= 0 || expanded.H <= 0 {
+		// First opening frame before phoneMorphArtwork has layout bounds: anchor
+		// at the mini thumbnail so the cover never blinks out for a frame.
+		expanded = mini
+	}
 	radius, shadowY, blur, spread, shade := min(18, expanded.W*0.057), float32(20), float32(42), float32(-12), float32(0.52)
 	if a.phoneCoverThumbnail {
 		radius, shadowY, blur, spread, shade = 8, 6, 14, -5, 0.45
-	} else if !a.pl.Playing() {
+	} else if !a.pl.Playing() && a.phoneCoverRect.W > 0 {
 		expanded.X += expanded.W * 0.05
 		expanded.Y += expanded.H * 0.05
 		expanded.W *= 0.9
@@ -276,42 +375,158 @@ func (a *app) phoneCoverGhost(c *ui.Context, tr *netease.Track, art *artwork, mo
 	}
 	bmp := a.playingArtworkStill(art)
 	if bmp == nil {
-		// The song's own art still loading: fly the cover already on
-		// screen, rather than a hole in the flight.
 		bmp = a.playingArtworkStill(a.npArt)
 	}
 	if bmp == nil || a.phoneCoverThumbnail {
 		bmp = a.phoneThumbBitmap(tr)
 	}
+	miniTitle, fullTitle := a.phoneMiniTitleRect, a.phoneFullTitleRect
+	miniPlay, fullPlay := a.phoneMiniPlayRect, a.phoneFullPlayRect
+	playing := a.pl.Playing()
+	miniFg := a.pal.text
+	titleSz := a.phoneFullTitleSz
+	if titleSz <= 0 {
+		titleSz = 26
+	}
+	titleLayout := a.phoneGhostTitle.layout
+	if titleLayout == nil || a.phoneGhostTitle.text != tr.Name || a.phoneGhostTitle.size != titleSz {
+		titleLayout = ui.ShapeText(tr.Name, ui.Font{Size: titleSz, Weight: 700}, 0)
+		a.phoneGhostTitle.text, a.phoneGhostTitle.size, a.phoneGhostTitle.layout = tr.Name, titleSz, titleLayout
+	}
+	_, titleH := titleLayout.Size()
+
 	ui.Box(c.Key("cover-ghost")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-		IgnoreInput(true).AccessHidden(true).Draw(func(p *ui.Painter, _ ui.Rect) {
-		// The flight keeps the spring's overshoot, as the sheet does: past
-		// the capsule, closing, it is gone before the dip shows.
+		IgnoreInput(true).AccessHidden(true).Draw(func(p *ui.Painter, full ui.Rect) {
 		now := p.Now()
-		progress := float32(morph.k(now))
-		// A frame that only paints again replays the parts that asked for
-		// it, so the ghost asks for its own while the morph moves, or its
-		// last paint stays frozen where it was until the morph ends.
+		panelBox, panelRadius, panelAlpha, _ := shape(full, now)
 		if !morph.settled(now) {
 			p.AnimationFrame()
 		}
-		if progress <= 0 {
+		if panelAlpha <= 0.001 {
 			return
 		}
-		box := phoneMorphRect(mini, expanded, progress)
-		corner := lerp(7, radius, progress)
-		alpha := smoothstep(0, 0.04, progress)
-		p.Shadow(box, corner, 0, shadowY*progress, blur*progress, spread*progress, ui.RGBA(0, 0, 0, shade*progress))
-		if bmp == nil {
-			p.Fill(box, white.Alpha(0.08*alpha), corner)
+
+		// Compute unified target rects so cover, title, and play button always
+		// move inside panelBox without ever freezing or protruding during drags.
+		var cBox, tBox, pBox ui.Rect
+		var kp, titleScale float32
+		hasTitle := miniTitle.W > 0 && fullTitle.W > 0
+		hasPlay := miniPlay.W > 0 && fullPlay.W > 0
+
+		switch {
+		case a.phoneSheetAxis == phoneAxisY && !a.phoneClosing, !a.phoneClosing && a.phoneDragBox.W > 0:
+			// 1:1 downward drag or snapping back open: lock all elements to the card.
+			cBox = phoneRectInBox(expanded, full, panelBox)
+			if hasTitle {
+				tBox = phoneRectInBox(fullTitle, full, panelBox)
+			}
+			if hasPlay {
+				pBox = phoneRectInBox(fullPlay, full, panelBox)
+			}
+			kp = 1
+			titleScale = panelBox.W / max(1, full.W)
+		case a.phoneClosing && a.phoneDragBox.W > 0:
+			// Closing from a released downward drag: morph smoothly from the
+			// exact dragged card positions into the mini-player anchors.
+			u := clamp01(float32(morph.k(now)) / max(0.001, a.phoneDragStartK))
+			dragCover := phoneRectInBox(expanded, full, a.phoneDragBox)
+			cBox = phoneMorphRect(mini, dragCover, u)
+			if hasTitle {
+				tBox = phoneMorphRect(miniTitle, phoneRectInBox(fullTitle, full, a.phoneDragBox), u)
+			}
+			if hasPlay {
+				pBox = phoneMorphRect(miniPlay, phoneRectInBox(fullPlay, full, a.phoneDragBox), u)
+			}
+			kp = u
+			dragScale := a.phoneDragBox.W / max(1, full.W)
+			titleScale = lerp(15.0/titleSz, dragScale, kp)
+		default:
+			// Standard tap open, pull-up open, or tap close.
+			kp = clamp01(float32(morph.k(now)))
+			cBox = phoneMorphRect(mini, expanded, kp)
+			if hasTitle {
+				tBox = phoneMorphRect(miniTitle, fullTitle, kp)
+			}
+			if hasPlay {
+				pBox = phoneMorphRect(miniPlay, fullPlay, kp)
+			}
+			titleScale = lerp(15.0/titleSz, 1.0, kp)
 		}
-		p.Clip(box, corner, func() { paintCoverBitmap(p, box, bmp, alpha) })
+
+		alpha := smoothstep(0, 0.04, kp)
+		if alpha <= 0.001 {
+			return
+		}
+		p.Clip(panelBox, panelRadius, func() {
+			corner := lerp(7, radius*(cBox.W/max(1, expanded.W)), kp)
+			p.Shadow(cBox, corner, 0, shadowY*kp, blur*kp, spread*kp, ui.RGBA(0, 0, 0, shade*kp))
+			if bmp == nil {
+				p.Fill(cBox, white.Alpha(0.08*alpha), corner)
+			}
+			p.Clip(cBox, corner, func() { paintCoverBitmap(p, cBox, bmp, alpha) })
+
+			// Single-node title scale & flight clipped cleanly to its slot.
+			if hasTitle {
+				col := miniFg.Mix(white, smoothstep(0.05, 0.55, kp)).Alpha(alpha)
+				ty := tBox.Y + (tBox.H-titleH*titleScale)*0.5
+				p.Clip(tBox, 0, func() {
+					p.Transform(ui.Scaling(titleScale, titleScale), tBox.X, ty, func() {
+						p.TextLayout(titleLayout, tBox.X, ty, col)
+					})
+				})
+			}
+
+			// Primary play/pause button flight from mini bar to full transport.
+			if hasPlay {
+				pRad := min(pBox.W, pBox.H) * 0.5
+				platterA := 0.93 * smoothstep(0.12, 0.85, kp) * alpha
+				if platterA > 0.01 {
+					p.Fill(pBox, white.Alpha(platterA), pRad)
+				}
+				glyphCol := miniFg.Mix(ui.Hex("#17171b"), smoothstep(0.15, 0.85, kp)).Alpha(alpha)
+				gSize := min(pBox.W, pBox.H) * 0.42
+				cx, cy := pBox.X+pBox.W*0.5, pBox.Y+pBox.H*0.5
+				if playing {
+					bw := max(2.5, gSize*0.22)
+					bh := gSize * 0.82
+					gap := gSize * 0.16
+					p.Fill(ui.Rect{X: cx - gap - bw, Y: cy - bh*0.5, W: bw, H: bh}, glyphCol, bw*0.4)
+					p.Fill(ui.Rect{X: cx + gap, Y: cy - bh*0.5, W: bw, H: bh}, glyphCol, bw*0.4)
+				} else {
+					var tri ui.Path
+					r := gSize * 0.46
+					tri.MoveTo(cx-r*0.65, cy-r)
+					tri.LineTo(cx+r*0.95, cy)
+					tri.LineTo(cx-r*0.65, cy+r)
+					tri.Close()
+					p.FillPath(&tri, glyphCol)
+				}
+			}
+		})
 	})
+}
+
+func (a *app) phonePlayerSafeArea(c *ui.Context) (top, right, bottom, left float32) {
+	top, right, bottom, left = phoneSafeArea(c)
+	if !a.chromeActive {
+		return top, right, bottom, left
+	}
+	winW, winH := c.Size()
+	if a.phoneScreenW == winW && a.phoneScreenH == winH &&
+		(a.phoneScreenSafe[0] > 0 || a.phoneScreenSafe[1] > 0 || a.phoneScreenSafe[2] > 0 || a.phoneScreenSafe[3] > 0) {
+		return a.phoneScreenSafe[0], a.phoneScreenSafe[1], a.phoneScreenSafe[2], a.phoneScreenSafe[3]
+	}
+	// If rotated while Now Playing is resting open, adopt its fresh safe area.
+	if !a.chromeMorphing && winW > 0 && winH > 0 && (top > 0 || right > 0 || bottom > 0 || left > 0) {
+		a.phoneScreenSafe = [4]float32{top, right, bottom, left}
+		a.phoneScreenW, a.phoneScreenH = winW, winH
+	}
+	return top, right, bottom, left
 }
 
 func (a *app) phonePlayingContent(c *ui.Context, player ui.Element, tr *netease.Track, art *artwork, tint ui.Color, shape func(r ui.Rect, now time.Time) (box ui.Rect, radius, alpha float32, moving bool), closing bool) {
 	winW, winH := c.Size()
-	top, right, bottom, left := phoneSafeArea(c)
+	top, right, bottom, left := a.phonePlayerSafeArea(c)
 	w, h := winW-left-right, winH-top-bottom
 	wide := phonePlayerIsWide(w, h)
 	accent := tint.Mix(white, 0.45)
@@ -374,7 +589,7 @@ func (a *app) phonePlayingContent(c *ui.Context, player ui.Element, tr *netease.
 	// Bring the controls in once the sheet reaches them, and fade them
 	// early on close before the shrinking edge passes through them.
 	player.Children(func() {
-		content := ui.Column(c.Key("player-content")).Fill().Padding(top+4, right+padding, bottom+12, left+padding)
+		content := ui.Column(c.Key("player-content")).Fill().TransformOrigin(0, 0).Padding(top+4, right+padding, bottom+12, left+padding)
 		contentPose, contentMotion := a.phoneContentReveal(c, closing, wide)
 		if contentMotion.Duration != 0 || contentPose != (ui.Pose{}) {
 			content.AnimatePose(contentPose, contentMotion)
@@ -391,8 +606,8 @@ func (a *app) phonePlayingContent(c *ui.Context, player ui.Element, tr *netease.
 
 func (a *app) phonePortraitPlayer(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, width, height float32, hasText bool) {
 	details := a.phoneDetails && hasText
-	ui.Box(c.Key("player-handle")).Height(34).Shrink(0).Center().Children(func() {
-		handle := ui.ButtonBase(c.Key("close")).Size(100, 34).Center().Label("关闭正在播放").OnClick(func() {
+	ui.Box(c.Key("player-handle")).Height(28).Shrink(0).Center().Children(func() {
+		handle := ui.ButtonBase(c.Key("close")).Size(108, 28).Center().Label("关闭正在播放").OnClick(func() {
 			// A press the sheet read as a drag is no tap on the handle.
 			if a.phoneSheetAxis == 0 && !a.phoneSheetAte {
 				a.startPhoneClose()
@@ -401,7 +616,7 @@ func (a *app) phonePortraitPlayer(c *ui.Context, tr *netease.Track, art *artwork
 		})
 		a.phonePartDrag(c, "handle", handle, 0)
 		handle.Children(func() {
-			ui.Box(c).Size(36, 4).Radius(2).Background(white.Alpha(0.42))
+			ui.Box(c).Size(36, 5).Radius(2.5).Background(white.Alpha(0.36))
 		})
 	})
 	if radio := a.pl.Radio(); radio != "" {
@@ -471,9 +686,9 @@ func (a *app) phonePortraitPlayer(c *ui.Context, tr *netease.Track, art *artwork
 		title.AnimatePose(pose, motion)
 	}
 	title.Children(func() {
-		titleSize, subtitleSize := float32(26), float32(17)
+		titleSize, subtitleSize := float32(22), float32(17)
 		if compact {
-			titleSize, subtitleSize = 22, 15
+			titleSize, subtitleSize = 20, 15
 		}
 		a.phonePlayerTitle(c.Key("cover-title"), tr, titleSize, subtitleSize, false)
 	})
@@ -514,99 +729,117 @@ func (a *app) phonePlayerTitle(c *ui.Context, tr *netease.Track, titleSize, subt
 			})
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, tr.Name).FontSize(titleSize).FontWeight(700).SingleLine()
+			tEl := ui.Text(c, tr.Name).FontSize(titleSize).FontWeight(700).SingleLine()
+			if r := tEl.LayoutBounds(); r.W > 0 && r.H > 0 {
+				a.phoneFullTitleRect = r
+				a.phoneFullTitleSz = titleSize
+			}
+			if a.phoneGhostLive && !a.chromeActive && a.phoneMiniTitleRect.W > 0 {
+				tEl.Opacity(0)
+			}
 			if status := a.phonePlaybackStatus(tr); status != "" && !thumbnail {
 				ui.Text(c, status).FontSize(subtitleSize).TextColor(white.Alpha(0.72)).SingleLine()
 			} else {
 				a.artistLinks(c, tr, white.Alpha(0.72), white, true).FontSize(subtitleSize).SingleLine()
 			}
 		})
-		ui.Row(c.Key("track-actions")).Shrink(0).AlignItems(ui.Center).Children(func() {
-			a.likeButton(c.Key("like"), tr, 19, white.Alpha(0.82)).Size(44, 44)
-			iconButton(c.Key("more"), iconMore, 19, white.Alpha(0.82), "更多").Size(44, 44).
-				OnClick(func() { a.phoneSheet = phoneSheetOptions })
+		ui.Row(c.Key("track-actions")).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			if tr.LocalPath == "" {
+				likeBox := ui.Box(c.Key("like-slot")).Size(36, 36).Radius(18).Center()
+				if r := likeBox.LayoutBounds(); r.W > 0 && r.H > 0 {
+					a.chromeLikeRect = r
+				}
+				if a.chromeActive {
+					likeBox.Opacity(0).IgnoreInput(true)
+				} else {
+					likeBox.Background(white.Alpha(0.14)).Children(func() {
+						a.likeButton(c.Key("like"), tr, 17, white.Alpha(0.92)).Size(36, 36)
+					})
+				}
+			} else {
+				a.chromeLikeRect = ui.Rect{}
+			}
+			moreBox := ui.Box(c.Key("more-slot")).Size(36, 36).Radius(18).Center()
+			if r := moreBox.LayoutBounds(); r.W > 0 && r.H > 0 {
+				a.chromeMoreRect = r
+			}
+			if a.chromeActive {
+				moreBox.Opacity(0).IgnoreInput(true)
+			} else {
+				moreBox.Background(white.Alpha(0.14)).Children(func() {
+					moreBtn := iconButton(c.Key("more"), iconMore, 17, white.Alpha(0.92), "更多").Size(36, 36)
+					if moreBtn.Clicked() {
+						a.setPhoneMenuAnchor(moreBtn.Bounds())
+						a.phoneSheet = phoneSheetOptions
+					}
+				})
+			}
 		})
 	})
 }
 
-// phoneWidePlayer lays out as the desktop's Now Playing does: the pane
-// fills the column on the right, with its tabs and the close button in a
-// row of its own, while the left stacks the cover over the title, the
-// timeline and the transport. The cover takes the height its companions
-// leave it, so a short window shrinks it rather than the pane.
+// phoneWidePlayer renders the Apple Music iOS 26 landscape two-column Now
+// Playing stage: a top grabber above a balanced left artwork/controls column
+// and right lyrics/stage/queue/comments column over the full-bleed living backdrop.
 func (a *app) phoneWidePlayer(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32) {
-	// With the width for it, the pane carries its tabs and the close
-	// button in a row of its own and the column gets the window's whole
-	// height: the cover can grow again. Narrower windows keep the tabs
-	// in a row across the top, where there is room for them all.
-	compact := w >= 640
-	gutter := min(72, max(20, w*0.05))
-	if compact {
-		gutter = min(56, max(18, w*0.04))
-	}
-	if !compact {
-		ui.Row(c.Key("pane-tabs")).Height(44).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.paneTabs(c)
-			ui.Spacer(c)
-			if h < 560 && w >= 650 {
-				a.phoneWidePlayerSwitches(c)
+	compact := h < 520
+	gutter := min(52, max(20, w*0.045))
+
+	// Top grabber centered above the two columns for tap-or-drag dismiss,
+	// matching Apple Music's clean landscape modal sheet.
+	ui.Box(c.Key("player-handle")).Height(20).Shrink(0).Center().Children(func() {
+		handle := ui.ButtonBase(c.Key("close")).Size(108, 20).Center().Label("关闭正在播放").OnClick(func() {
+			if a.phoneSheetAxis == 0 && !a.phoneSheetAte {
+				a.startPhoneClose()
 			}
-			ui.ButtonBase(c.Key("close")).Height(44).MinWidth(48).Radius(22).Center().
-				Label("关闭正在播放").OnClick(a.startPhoneClose).Children(func() {
-				ui.Text(c, "收起").FontSize(13).FontWeight(600).TextColor(white.Alpha(0.75))
-			})
+			a.phoneSheetAte = false
 		})
-	}
+		a.phonePartDrag(c, "handle", handle, 0)
+		handle.Children(func() {
+			ui.Box(c).Size(36, 4.5).Radius(2.25).Background(white.Alpha(0.36))
+		})
+	})
+
 	columns := ui.Row(c.Key("player-columns")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Gap(gutter)
-	// The controls under the cover keep their height; the cover takes
-	// what is left, and the column is as wide as the cover, but no
-	// narrower than the transport and the title's buttons.
-	controls := float32(162)
-	if !compact {
-		controls = 172
-		if h >= 560 {
-			controls += 30
-		}
+	controls := float32(158)
+	if compact {
+		controls = 148
 	}
 	if a.pl.Radio() != "" {
-		controls += 28
+		controls += 26
 	}
-	colH := max(0, h-60)
+	colH := max(160, h-36)
 	if bounds := columns.LayoutBounds(); bounds.H > 0 {
 		colH = bounds.H
 	}
-	coverSize := min(min(max(200, w*0.30), 360), max(0, colH-controls))
-	if compact {
-		coverSize = min(max(140, colH-controls), 232)
-	}
-	side := max(coverSize, 236)
+	leftMaxW := min(max(240, w*0.42), 380)
+	coverSize := min(leftMaxW, max(120, colH-controls))
+	side := max(coverSize, min(leftMaxW, 270))
+
 	columns.Children(func() {
-		ui.Column(c.Key("player-side")).Width(side).Shrink(0).MinHeight(0).Children(func() {
-			ui.Box(c).Grow(1).Basis(0).MinHeight(0)
+		ui.Column(c.Key("player-side")).Width(side).Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Spacer(c).MinHeight(2)
 			if coverSize > 0 {
-				box := ui.Box(c.Key("cover")).Size(coverSize, coverSize).AlignSelf(ui.Start).Shrink(0)
-				a.phoneMorphArtwork(c, box, false)
-				box.Children(func() { a.npCover(c, tr, art, coverSize) })
-			}
-			if compact || h >= 560 {
-				ui.Row(c.Key("player-switches")).Shrink(0).Gap(6).Margin(6, 0, 0, 0).AlignItems(ui.Center).Children(func() {
-					a.phoneWidePlayerSwitches(c)
+				ui.Box(c).AlignItems(ui.Center).Shrink(0).Children(func() {
+					box := ui.Box(c.Key("cover")).Size(coverSize, coverSize).Shrink(0)
+					a.phoneMorphArtwork(c, box, false)
+					box.Children(func() { a.npCover(c, tr, art, coverSize) })
 				})
 			}
 			if radio := a.pl.Radio(); radio != "" {
-				a.radioChip(c, radio)
+				ui.Row(c).Justify(ui.Center).Margin(6, 0, 0, 0).Shrink(0).Children(func() {
+					a.radioChip(c, radio)
+				})
 			}
-			titleSize, transportSize := float32(19), float32(24)
-			if !compact || h >= 560 {
-				titleSize, transportSize = 17, 20
-				if h >= 560 {
-					titleSize, transportSize = 22, 27
-				}
+			ui.Box(c).Height(8).Shrink(0)
+			titleSize, subSize := float32(20), float32(14.5)
+			if compact {
+				titleSize, subSize = 18, 13.5
 			}
-			a.phonePlayerTitle(c.Key("wide-title"), tr, titleSize, 13.5, false)
+			a.phonePlayerTitle(c.Key("wide-title"), tr, titleSize, subSize, false)
 			a.phoneTimeline(c.Key("timeline"), tr, accent)
-			a.transport(c, white, white.Alpha(0.45), accent, transportSize)
-			ui.Box(c).Grow(1).Basis(0).MinHeight(0)
+			a.phoneWideTransport(c.Key("transport"), compact)
+			ui.Spacer(c).MinHeight(2)
 		})
 		pane := ui.Column(c.Key("pane")).Grow(1).MinHeight(0).MinWidth(0).Clip()
 		pw, ph := max(0, w-side-gutter), colH
@@ -614,20 +847,16 @@ func (a *app) phoneWidePlayer(c *ui.Context, tr *netease.Track, art *artwork, ac
 			pw, ph = bounds.W, bounds.H
 		}
 		pane.Children(func() {
-			if compact {
-				ui.Row(c.Key("pane-bar")).Height(38).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					ui.Row(c.Key("pane-tabs")).Shrink(0).Gap(2).Padding(3).Radius(999).Background(white.Alpha(0.08)).Children(func() {
-						a.paneTabs(c)
-					})
-					ui.ButtonBase(c.Key("close")).Size(30, 30).Radius(15).Center().FocusRing(false).
-						Label("关闭正在播放").OnClick(a.startPhoneClose).TextColor(white.Alpha(0.75)).Children(func() {
-						ui.Icon(c, iconX).Size(12, 12)
-					})
+			ui.Row(c.Key("pane-bar")).Height(34).Shrink(0).Gap(6).AlignItems(ui.Center).Margin(0, 0, 4, 0).Children(func() {
+				if h >= 360 {
+					a.phoneWidePlayerSwitches(c)
+				}
+				ui.Spacer(c)
+				ui.Row(c.Key("pane-tabs")).Shrink(0).Gap(2).Padding(3).Radius(999).Background(white.Alpha(0.11)).Children(func() {
+					a.paneTabs(c)
 				})
-				ph -= 38
-			}
-			a.phoneWidePane(c, tr, accent, pw, ph)
+			})
+			a.phoneWidePane(c, tr, accent, pw, max(80, ph-38))
 		})
 	})
 }
@@ -685,7 +914,16 @@ func (a *app) phonePlayerMedia(c *ui.Context, tr *netease.Track, art *artwork, a
 }
 
 func (a *app) phonePlayerActions(c *ui.Context, tr *netease.Track, hasText bool) {
-	ui.Row(c.Key("phone-player-actions")).Height(48).Shrink(0).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c.Key("phone-player-actions")).Height(52).Shrink(0).AlignItems(ui.Center)
+	if r := row.LayoutBounds(); r.W > 0 && r.H > 0 {
+		a.chromeActionsRect = r
+	}
+	if a.chromeActive {
+		// Native iOS 26 NowPlayingGlassOverlayView hosts .clear UIGlassEffect pills here.
+		row.Opacity(0).IgnoreInput(true)
+		return
+	}
+	row.Children(func() {
 		if hasText {
 			label, name := "歌词", "歌词"
 			if tr.ProgramID != 0 {
@@ -781,25 +1019,92 @@ func phonePlayPause(c *ui.Context, button ui.Element, playing bool, size float32
 }
 
 func (a *app) phoneTransport(c *ui.Context, compact bool) {
-	height, playSize, glyph := float32(64), float32(60), float32(30)
+	height, playSize, glyph, playGlyph := float32(68), float32(68), float32(30), float32(38)
 	if compact {
-		height, playSize, glyph = 56, 52, 26
+		height, playSize, glyph, playGlyph = 58, 58, 26, 33
 	}
-	ui.Row(c).Height(height).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Gap(18).Children(func() {
+	ui.Row(c).Height(height).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Gap(30).Children(func() {
 		phoneSkipButton(c.Key("prev"), "上一首", height, -1, iconPrev, glyph, a.pl.Prev)
 		play := ui.ButtonBase(c.Key("play")).Size(playSize, playSize).Radius(playSize / 2).Center().
-			Background(white.Alpha(0.93)).TextColor(ui.Hex("#17171b")).Label("播放/暂停").OnClick(func() {
+			TextColor(white).Label("播放/暂停").OnClick(func() {
 			a.pl.TogglePlay()
 			mygo.Haptics.Light()
 		})
-		phonePressScale(c, play, 0.9)
-		play.Children(func() { phonePlayPause(c, play, a.pl.Playing(), playSize*0.42) })
+		if play.Pressed() {
+			play.Background(white.Alpha(0.16))
+		}
+		if r := play.LayoutBounds(); r.W > 0 && r.H > 0 {
+			a.phoneFullPlayRect = r
+		}
+		if a.phoneGhostLive && !a.chromeActive && a.phoneMiniPlayRect.W > 0 {
+			play.Opacity(0)
+		}
+		phonePressScale(c, play, 0.88)
+		play.Children(func() { phonePlayPause(c, play, a.pl.Playing(), playGlyph) })
 		phoneSkipButton(c.Key("next"), "下一首", height, 1, iconNext, glyph, a.pl.Next)
 	})
 }
 
+func (a *app) phoneWideTransport(c *ui.Context, compact bool) {
+	height, playSize, glyph, playGlyph := float32(58), float32(56), float32(24), float32(32)
+	if compact {
+		height, playSize, glyph, playGlyph = 52, 50, 22, 29
+	}
+	repeatIcon, repeatLabel := iconRepeat, "循环播放"
+	if a.pl.Repeat() == player.RepeatOne {
+		repeatIcon, repeatLabel = iconRepeat1, "单曲循环"
+	} else if a.pl.Repeat() == player.RepeatAll {
+		repeatLabel = "列表循环"
+	}
+	modeButton := func(key string, icon *ui.SVG, label string, active bool, run func()) {
+		fg := white.Alpha(0.56)
+		b := ui.ButtonBase(c.Key(key)).Size(36, 36).Radius(18).Center().Label(label).OnClick(func() {
+			run()
+			mygo.Haptics.Selection()
+		})
+		if active {
+			fg = white
+			b.Background(white.Alpha(0.16))
+		} else if b.Pressed() {
+			b.Background(white.Alpha(0.10))
+		}
+		b.TextColor(fg).Children(func() {
+			ui.Icon(c, icon).Size(17, 17)
+		})
+	}
+	ui.Row(c).Height(height).Shrink(0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		modeButton("shuffle", iconShuffle, "随机播放", a.pl.Shuffle(), a.pl.ToggleShuffle)
+		phoneSkipButtonSized(c.Key("prev"), "上一首", 48, height, -1, iconPrev, glyph, a.pl.Prev)
+		play := ui.ButtonBase(c.Key("play")).Size(playSize, playSize).Radius(playSize / 2).Center().
+			TextColor(white).Label("播放/暂停").OnClick(func() {
+			a.pl.TogglePlay()
+			mygo.Haptics.Light()
+		})
+		if play.Pressed() {
+			play.Background(white.Alpha(0.16))
+		}
+		if r := play.LayoutBounds(); r.W > 0 && r.H > 0 {
+			a.phoneFullPlayRect = r
+		}
+		if a.phoneGhostLive && !a.chromeActive && a.phoneMiniPlayRect.W > 0 {
+			play.Opacity(0)
+		}
+		phonePressScale(c, play, 0.88)
+		play.Children(func() { phonePlayPause(c, play, a.pl.Playing(), playGlyph) })
+		phoneSkipButtonSized(c.Key("next"), "下一首", 48, height, 1, iconNext, glyph, a.pl.Next)
+		modeButton("repeat", repeatIcon, repeatLabel, a.pl.Repeat() != player.RepeatOff, a.pl.CycleRepeat)
+	})
+}
+
 func phoneSkipButton(c *ui.Context, label string, height, direction float32, icon *ui.SVG, size float32, run func()) {
-	b := ui.ButtonBase(c).Size(64, height).Radius(32).Center().Label(label).OnClick(run).TextColor(white)
+	phoneSkipButtonSized(c, label, 64, height, direction, icon, size, run)
+}
+
+func phoneSkipButtonSized(c *ui.Context, label string, width, height, direction float32, icon *ui.SVG, size float32, run func()) {
+	b := ui.ButtonBase(c).Size(width, height).Radius(min(width, height) * 0.5).Center().Label(label).OnClick(func() {
+		mygo.Haptics.Selection()
+		run()
+	}).TextColor(white)
 	pressed := float32(0)
 	if b.Pressed() {
 		pressed = 1
@@ -825,7 +1130,12 @@ func (a *app) phonePartDrag(c *ui.Context, key string, e ui.Element, slide float
 	vx, vy, ended := e.DragEnded()
 	canceled := e.PressCanceled()
 	switch {
-	case held && !a.phoneClosing && (a.phoneSheetHeld == key || a.phoneSheetHeld == ""):
+	case held && (a.phoneSheetHeld == key || a.phoneSheetHeld == ""):
+		if a.phoneClosing {
+			// Grabbing the closing sheet mid-flight takes over 1:1 from where it stands.
+			a.phoneClosing, a.phoneClosingRides = false, false
+			a.phoneDragBox, a.phoneDragRadius, a.phoneDragStartK = ui.Rect{}, 0, 0
+		}
 		if a.phoneSheetHeld != key {
 			// A press on this part starts the totals over.
 			a.phoneSheetHeld, a.phoneSheetAxis, a.phoneSheetDX, a.phoneSheetDY = key, 0, 0, 0
@@ -836,8 +1146,10 @@ func (a *app) phonePartDrag(c *ui.Context, key string, e ui.Element, slide float
 		if a.phoneSheetAxis == 0 {
 			if ax, ay := absf(a.phoneSheetDX), absf(a.phoneSheetDY); max(ax, ay) >= 12 {
 				if ay > ax {
-					a.phoneSheetAxis = phoneAxisY
-					a.phoneSheetStart = clamp01(float32(a.phoneMorph.k(c.Now())))
+					if !a.chromeActive {
+						a.phoneSheetAxis = phoneAxisY
+						a.phoneSheetStart = clamp01(float32(a.phoneMorph.k(c.Now())))
+					}
 				} else {
 					a.phoneSheetAxis = phoneAxisX
 				}
@@ -861,6 +1173,7 @@ func (a *app) phonePartDrag(c *ui.Context, key string, e ui.Element, slide float
 		switch a.phoneSheetAxis {
 		case phoneAxisY:
 			travel := a.phoneMorphTravel(c)
+			a.phoneDragStartK = clamp01(float32(a.phoneMorph.k(c.Now())))
 			if ended && !canceled && phonePullCommits(a.phonePull.Y, vy, travel) {
 				a.phoneClosing = true
 				a.phoneClosingRides = true
@@ -891,6 +1204,16 @@ func (a *app) phonePartDrag(c *ui.Context, key string, e ui.Element, slide float
 // into the mini player's capsule on the morph machinery, which closes it
 // at the bottom; elsewhere it closes.
 func (a *app) startPhoneClose() {
+	if a.chromeActive && a.nowPlaying && a.pl.Current() != nil {
+		a.chromeMorphing = true
+		if a.chrome != nil {
+			a.chrome.RequestClosePlayer(true)
+		}
+		if a.npWin != nil {
+			a.npWin.Invalidate()
+		}
+		return
+	}
 	if a.phone && a.nowPlaying && a.pl.Current() != nil {
 		a.phoneClosing = true
 		return

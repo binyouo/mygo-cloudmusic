@@ -261,3 +261,54 @@ func TestPhoneMorphFrames(t *testing.T) {
 	tt.Frame()
 	save("lyrics-header.png", tt)
 }
+
+// Dragging the full-screen player far downward keeps the cover locked inside
+// the dragged card instead of freezing above the card's top edge past 240pt.
+func TestPhonePlayerDragKeepsCoverInsideCard(t *testing.T) {
+	a, tt := morphTestApp()
+	tapPhone(t, tt, "打开正在播放")
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+
+	touch, ok := any(tt).(interface {
+		FingerDown(float32, float32)
+		FingerMove(float32, float32)
+		FingerUp(float32, float32)
+	})
+	if !ok {
+		t.Skip("touch input unavailable")
+	}
+
+	// Pull down 420pt — far past the old 240pt clamp that froze the cover ghost.
+	touch.FingerDown(195, 120)
+	for step := 1; step <= 10; step++ {
+		tt.Advance(16 * time.Millisecond)
+		touch.FingerMove(195, 120+float32(step)*42)
+		tt.Frame()
+	}
+	card := a.phoneDragBox
+	if card.Y < 240 || card.W <= 0 {
+		t.Fatalf("expected dragged player card below Y=240, got %+v", card)
+	}
+	// Sample just above the dragged card's top edge where a frozen cover used to
+	// protrude; the dimmed light page must show through with low saturation.
+	img := tt.Image()
+	sx, sy := float32(img.Bounds().Dx())/390, float32(img.Bounds().Dy())/844
+	probeY := int((card.Y - 18) * sy)
+	for _, x := range []float32{card.X + card.W*0.3, card.X + card.W*0.5, card.X + card.W*0.7} {
+		r, g, b, _ := img.At(int(x*sx), probeY).RGBA()
+		hi := max(r, max(g, b))
+		lo := min(r, min(g, b))
+		if hi-lo > 12000 {
+			t.Fatalf("stuck cover leaked above dragged card top (card.Y=%.1f) at x=%.1f: #%04x%04x%04x",
+				card.Y, x, r>>8, g>>8, b>>8)
+		}
+	}
+
+	touch.FingerUp(195, 540)
+	tt.Advance(time.Second)
+	tt.Frame()
+	if a.nowPlaying {
+		t.Fatal("releasing a 420pt downward drag did not close Now Playing")
+	}
+}
