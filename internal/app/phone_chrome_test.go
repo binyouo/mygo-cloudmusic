@@ -353,19 +353,25 @@ func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
 		{ID: 10, Name: "自建歌单"},
 	}
 	a.saved = []netease.Playlist{{ID: 11, Name: "收藏歌单"}}
-	a.route, a.phoneTab = route{page: pageLibrary}, pageLibrary
+	// Start on 推荐 (just like cold launch) then switch to 我的 for the very
+	// first time so frame 1 exercises the deterministic estOffsetY formula and
+	// frame 2 exercises the measured slot.LayoutBounds().
+	a.route, a.phoneTab = route{page: pageHome}, pageHome
 
 	tt := ui.NewTester(a.view, 390, 844)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
+
+	a.switchPhoneTab(pageLibrary)
+	tt.Frame()
 	frame1Rect := a.chromeLibraryTabsRect
-	if frame1Rect.W <= 200 || abs32(frame1Rect.H-40) > 1 {
+	if frame1Rect.W <= 200 || abs32(frame1Rect.H-40) > 0.5 {
 		t.Fatalf("expected deterministic frame-1 library tabs slot 40pt tall, got %+v", frame1Rect)
 	}
 	tt.Frame()
 	frame2Rect := a.chromeLibraryTabsRect
-	if abs32(frame2Rect.Y-frame1Rect.Y) > 1.5 || abs32(frame2Rect.W-frame1Rect.W) > 1.5 {
+	if abs32(frame2Rect.Y-frame1Rect.Y) > 0.5 || abs32(frame2Rect.W-frame1Rect.W) > 0.5 {
 		t.Fatalf("library tabs slot jumped between frame 1 (%+v) and frame 2 (%+v)", frame1Rect, frame2Rect)
 	}
 	// Simulating async user counts arriving must not shift the toolbar vertically.

@@ -158,7 +158,7 @@ func (a *app) phoneLibraryHeader(c *ui.Context) {
 			sub = fmt.Sprintf("%s 关注 · %s 粉丝", count(d.user.Follows), count(d.user.Followeds))
 		}
 	}
-	ui.Row(c.Key("library-head")).AlignItems(ui.Center).Gap(12).Padding(2, 0, 2, 0).Children(func() {
+	ui.Row(c.Key("library-head")).Height(52).AlignItems(ui.Center).Gap(12).Padding(2, 0, 2, 0).Children(func() {
 		prof := ui.ButtonBase(c.Key("profile")).Grow(1).MinWidth(0).Gap(12).AlignItems(ui.Center).
 			Radius(14).FocusRing(false).Label(label)
 		phonePressScale(c, prof, 0.98)
@@ -281,12 +281,12 @@ func (a *app) phoneLibraryTabs(c *ui.Context, created, saved int, topPad, pad, w
 				a.chromeLibraryTabsOffsetY = r.Y + a.chromeLibraryScrollY
 				a.chromeLibrarySawTabs = true
 			} else if winW > 2*pad {
-				// Deterministic frame-1 placement matching Row 0's exact fixed heights
-				// (48 header + 12 gap + optional 88 liked card + 94 assets + 8 pad + 6 top pad)
-				// so the native glass row appears on frame 1 with zero pop-in jitter.
-				estOffsetY := topPad + 48 + 12 + 94 + 8 + 6
+				// Exact deterministic frame-1 placement matching Row 0's fixed heights:
+				// startMark(0) + gap(12) + library-head(52) + [gap(12) + liked(72+4)]
+				// + gap(12) + assets(94) + headPadBottom(8) + tabsPadTop(6).
+				estOffsetY := topPad + 12 + 52 + 12 + 94 + 8 + 6
 				if hasLiked {
-					estOffsetY += 72 + 4 + 12
+					estOffsetY += 12 + 72 + 4
 				}
 				a.chromeLibraryTabsRect = ui.Rect{
 					X: pad,

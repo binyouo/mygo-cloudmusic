@@ -192,18 +192,22 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
             anim.startAnimation()
         }
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layoutOverlayFrames()
-        CATransaction.commit()
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutOverlayFrames()
+            CATransaction.commit()
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layoutOverlayFrames()
-        CATransaction.commit()
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutOverlayFrames()
+            CATransaction.commit()
+        }
     }
 
     private func layoutOverlayFrames() {
