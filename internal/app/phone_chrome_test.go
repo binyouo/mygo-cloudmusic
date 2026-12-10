@@ -392,3 +392,73 @@ func TestPhoneChromeLibraryNativeGlassSlotsAndEvents(t *testing.T) {
 		t.Fatalf("expected libraryOpenLiked to open playlist 77, got %+v", a.route)
 	}
 }
+
+// Dynamic native iOS 26 UIGlassEffect surfaces collect detail action bars and
+// library grid orbs cleanly and dispatch native prompt/confirm/sheet callbacks.
+func TestPhoneChromeDynamicSurfacesAndNativeModals(t *testing.T) {
+	a := newTestApp()
+	a.phone = true
+	a.chromeActive = true
+	a.profile = &netease.Profile{UserID: 1, Nickname: "乐迷"}
+	a.mine = []netease.Playlist{
+		{ID: 77, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 42},
+		{ID: 10, Name: "自建歌单"},
+	}
+	a.phoneMineGrid = true
+	a.route, a.phoneTab = route{page: pageLibrary}, pageLibrary
+
+	tt := ui.NewTester(a.view, 390, 844)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
+	tt.SetInsets(59, 0, 34, 0)
+	tt.Frame()
+	tt.Frame()
+	foundGridOrb := false
+	for _, s := range a.chromeSurfaces {
+		if s.ID == "grid-more:10" && s.Kind == "orb" && s.Rect.W >= 30 {
+			foundGridOrb = true
+		}
+	}
+	if !foundGridOrb {
+		t.Fatalf("expected native grid-more:10 glass orb surface, got %+v", a.chromeSurfaces)
+	}
+
+	// Open a savable playlist detail page and verify its hero action bar collects natively.
+	pl := &netease.Playlist{
+		ID:     999,
+		Name:   "精选歌单",
+		Tracks: []netease.Track{{ID: 1, Name: "歌一"}},
+	}
+	pl.Creator.UserID = 2
+	pl.Creator.Nickname = "他人"
+	a.playlists[999] = pl
+	a.open(route{page: pagePlaylist, id: 999})
+	tt.Frame()
+	tt.Frame()
+	var bar *phonechrome.SurfaceItem
+	for i := range a.chromeSurfaces {
+		if a.chromeSurfaces[i].ID == "detail-actions" {
+			bar = &a.chromeSurfaces[i]
+			break
+		}
+	}
+	if bar == nil || bar.Kind != "bar" || len(bar.Actions) < 2 {
+		t.Fatalf("expected native detail-actions glass bar with >=2 actions, got %+v", a.chromeSurfaces)
+	}
+
+	// Verify native modal events cancel/close cleanly.
+	a.naming = nameDialog{open: true}
+	a.handleChromeEvent(phonechrome.Event{Type: "dialogCancelled", ActionID: "playlist-name"})
+	if a.naming.open {
+		t.Fatal("dialogCancelled should close naming dialog")
+	}
+	a.deleting = deleteDialog{open: true, id: 10, name: "自建歌单"}
+	a.handleChromeEvent(phonechrome.Event{Type: "dialogCancelled", ActionID: "playlist-delete"})
+	if a.deleting.open {
+		t.Fatal("dialogCancelled should close delete dialog")
+	}
+	a.phoneDesc, a.phoneDescTitle = "简介正文", "标题"
+	a.handleChromeEvent(phonechrome.Event{Type: "textSheetClosed"})
+	if a.phoneDesc != "" || a.phoneDescTitle != "" {
+		t.Fatal("textSheetClosed should clear description state")
+	}
+}

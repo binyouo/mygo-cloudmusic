@@ -132,6 +132,42 @@ type Event struct {
 	Progress float32 `json:"progress,omitempty"`
 	Inline   bool    `json:"inline,omitempty"`
 	ActionID string  `json:"actionId,omitempty"`
+	Text     string  `json:"text,omitempty"`
+}
+
+// SurfaceAction is one tappable segment inside a native iOS 26 UIGlassEffect
+// action bar (e.g. playlist/album/podcast hero bar).
+type SurfaceAction struct {
+	ID       string `json:"id"`
+	Symbol   string `json:"symbol,omitempty"`
+	Label    string `json:"label"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
+// SurfaceItem describes a dynamic in-flow native iOS 26 UIGlassEffect bar,
+// pill, or circular orb tracked in window coordinates (detail hero action bar,
+// user profile "歌手主页" pill, library cover grid "•••" orbs).
+type SurfaceItem struct {
+	ID       string          `json:"id"`
+	Kind     string          `json:"kind"` // "bar", "pill", "orb"
+	Rect     Rect            `json:"rect"`
+	Radius   float32         `json:"radius"`
+	OnDark   bool            `json:"onDark,omitempty"`
+	Symbol   string          `json:"symbol,omitempty"`
+	Label    string          `json:"label,omitempty"`
+	Disabled bool            `json:"disabled,omitempty"`
+	Actions  []SurfaceAction `json:"actions,omitempty"`
+}
+
+// SurfacesState synchronizes dynamic in-flow native UIGlassEffect surfaces.
+type SurfacesState struct {
+	Visible            bool          `json:"visible"`
+	Dark               bool          `json:"dark"`
+	AccentHex          string        `json:"accentHex"`
+	ReduceMotion       bool          `json:"reduceMotion"`
+	ReduceTransparency bool          `json:"reduceTransparency"`
+	HighContrast       bool          `json:"highContrast"`
+	Items              []SurfaceItem `json:"items,omitempty"`
 }
 
 // LibraryState drives the native iOS 26 UIGlassEffect surfaces on the 我的
@@ -161,27 +197,31 @@ type LibraryState struct {
 
 // Snapshot is the complete state frame pushed to the native plugin.
 type Snapshot struct {
-	Track   TrackState   `json:"track"`
-	Dock    DockState    `json:"dock"`
-	TopBar  TopBarState  `json:"topBar"`
-	Player  PlayerState  `json:"player"`
-	Library LibraryState `json:"library"`
+	Track    TrackState    `json:"track"`
+	Dock     DockState     `json:"dock"`
+	TopBar   TopBarState   `json:"topBar"`
+	Player   PlayerState   `json:"player"`
+	Library  LibraryState  `json:"library"`
+	Surfaces SurfacesState `json:"surfaces"`
 }
 
 // Controller manages the lifecycle of the native iOS chrome bridge.
 type Controller struct {
-	push         func(Snapshot)
-	setArtwork   func(key, b64 string)
-	openPlayer   func(animated bool)
-	closePlayer  func(animated bool)
-	setInline    func(inline bool)
-	presentMenu  func(anchor Rect, menu MenuSpec, dark bool)
-	showToast    func(text string, dark bool)
-	shareText    func(text string, anchor Rect)
-	hasLast      bool
-	last         Snapshot
-	lastArtKey   string
-	lastArtLen   int
+	push              func(Snapshot)
+	setArtwork        func(key, b64 string)
+	openPlayer        func(animated bool)
+	closePlayer       func(animated bool)
+	setInline         func(inline bool)
+	presentMenu       func(anchor Rect, menu MenuSpec, dark bool)
+	showToast         func(text string, dark bool)
+	shareText         func(text string, anchor Rect)
+	presentTextPrompt func(id, title, message, placeholder, initial, confirmTitle string, dark bool)
+	presentConfirm    func(id, title, message, confirmTitle string, destructive, dark bool)
+	presentTextSheet  func(title, subtitle, body string, dark bool)
+	hasLast           bool
+	last              Snapshot
+	lastArtKey        string
+	lastArtLen        int
 }
 
 // Sync sends the snapshot to native iOS only when any visible field changed.
@@ -253,6 +293,27 @@ func (c *Controller) ShareText(text string, anchor Rect) {
 	}
 }
 
+// PresentTextPrompt opens a native iOS 26 Liquid Glass UIAlertController with a text field.
+func (c *Controller) PresentTextPrompt(id, title, message, placeholder, initial, confirmTitle string, dark bool) {
+	if c != nil && c.presentTextPrompt != nil {
+		c.presentTextPrompt(id, title, message, placeholder, initial, confirmTitle, dark)
+	}
+}
+
+// PresentConfirm opens a native iOS 26 Liquid Glass confirmation UIAlertController.
+func (c *Controller) PresentConfirm(id, title, message, confirmTitle string, destructive, dark bool) {
+	if c != nil && c.presentConfirm != nil {
+		c.presentConfirm(id, title, message, confirmTitle, destructive, dark)
+	}
+}
+
+// PresentTextSheet opens a native iOS 26 UISheetPresentationController displaying scrollable text.
+func (c *Controller) PresentTextSheet(title, subtitle, body string, dark bool) {
+	if c != nil && c.presentTextSheet != nil {
+		c.presentTextSheet(title, subtitle, body, dark)
+	}
+}
+
 func cloneSnapshot(s Snapshot) Snapshot {
 	s.TopBar.RightMenu = cloneMenuSpec(s.TopBar.RightMenu)
 	if len(s.TopBar.SegmentItems) > 0 {
@@ -262,6 +323,16 @@ func cloneSnapshot(s Snapshot) Snapshot {
 		s.TopBar.SegmentBadges = append([]int(nil), s.TopBar.SegmentBadges...)
 	}
 	s.Player.MoreMenu = cloneMenuSpec(s.Player.MoreMenu)
+	if len(s.Surfaces.Items) > 0 {
+		items := make([]SurfaceItem, len(s.Surfaces.Items))
+		for i, it := range s.Surfaces.Items {
+			if len(it.Actions) > 0 {
+				it.Actions = append([]SurfaceAction(nil), it.Actions...)
+			}
+			items[i] = it
+		}
+		s.Surfaces.Items = items
+	}
 	return s
 }
 
@@ -290,8 +361,34 @@ func snapshotsEqual(a, b Snapshot) bool {
 	if a.Track != b.Track || a.Dock != b.Dock || a.Library != b.Library {
 		return false
 	}
-	if !topBarsEqual(a.TopBar, b.TopBar) || !playersEqual(a.Player, b.Player) {
+	if !topBarsEqual(a.TopBar, b.TopBar) || !playersEqual(a.Player, b.Player) || !surfacesEqual(a.Surfaces, b.Surfaces) {
 		return false
+	}
+	return true
+}
+
+func surfacesEqual(a, b SurfacesState) bool {
+	if a.Visible != b.Visible ||
+		a.Dark != b.Dark ||
+		a.AccentHex != b.AccentHex ||
+		a.ReduceMotion != b.ReduceMotion ||
+		a.ReduceTransparency != b.ReduceTransparency ||
+		a.HighContrast != b.HighContrast ||
+		len(a.Items) != len(b.Items) {
+		return false
+	}
+	for i := range a.Items {
+		ai, bi := &a.Items[i], &b.Items[i]
+		if ai.ID != bi.ID || ai.Kind != bi.Kind || ai.Rect != bi.Rect || ai.Radius != bi.Radius ||
+			ai.OnDark != bi.OnDark || ai.Symbol != bi.Symbol || ai.Label != bi.Label ||
+			ai.Disabled != bi.Disabled || len(ai.Actions) != len(bi.Actions) {
+			return false
+		}
+		for j := range ai.Actions {
+			if ai.Actions[j] != bi.Actions[j] {
+				return false
+			}
+		}
 	}
 	return true
 }

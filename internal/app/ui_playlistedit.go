@@ -942,6 +942,23 @@ func (a *app) playlistDialogWidth(c *ui.Context) float32 {
 func (a *app) playlistNameDialog(c *ui.Context) {
 	p := a.pal
 	d := &a.naming
+	if a.phone && a.chromeActive && a.chrome != nil {
+		if !d.open {
+			if a.chromeNativeDialogShown == "playlist-name" {
+				a.chromeNativeDialogShown = ""
+			}
+			return
+		}
+		if a.chromeNativeDialogShown != "playlist-name" {
+			a.chromeNativeDialogShown = "playlist-name"
+			title, action := "新建歌单", "创建"
+			if d.rename != 0 {
+				title, action = "重命名歌单", "保存"
+			}
+			a.chrome.PresentTextPrompt("playlist-name", title, "", "歌单名称", d.name, action, a.pal.dark || a.nowPlaying)
+		}
+		return
+	}
 	ui.DialogBase(c.Key("playlist-name"), &d.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
 		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(24).Gap(16).
@@ -994,6 +1011,19 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 func (a *app) deletePlaylistDialog(c *ui.Context) {
 	p := a.pal
 	d := &a.deleting
+	if a.phone && a.chromeActive && a.chrome != nil {
+		if !d.open {
+			if a.chromeNativeDialogShown == "playlist-delete" {
+				a.chromeNativeDialogShown = ""
+			}
+			return
+		}
+		if a.chromeNativeDialogShown != "playlist-delete" {
+			a.chromeNativeDialogShown = "playlist-delete"
+			a.chrome.PresentConfirm("playlist-delete", "删除歌单", "确定删除歌单“"+d.name+"”吗？删除后无法恢复。", "删除", true, a.pal.dark || a.nowPlaying)
+		}
+		return
+	}
 	ui.DialogBase(c.Key("playlist-delete"), &d.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
 		panel.Width(a.playlistDialogWidth(c)).Padding(24).Radius(24).Gap(8).

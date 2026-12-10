@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/phonechrome"
 	"netease-music-mygo/internal/player"
 )
 
@@ -78,6 +79,9 @@ func (a *app) phoneView(c *ui.Context) {
 	c.Root().Background(a.pal.bg)
 	a.phoneReducedMotion = c.Preferences().ReduceMotion
 	clear(a.phoneMatchSeen)
+	if a.chromeActive {
+		a.beginChromeSurfaces()
+	}
 	tr := a.pl.Current()
 	if tr == nil {
 		a.phoneIslandOpen = false
@@ -130,14 +134,24 @@ func (a *app) phoneView(c *ui.Context) {
 		a.phonePlaylistActionsSheet(c.Key("playlist-actions-sheet"))
 		a.phonePlaylistPicker(c.Key("playlist-picker"))
 		if a.phoneDesc != "" {
-			desc := a.phoneDesc
-			a.phoneCardModal(c.Key("desc-sheet"), "desc-card", "简介", a.phoneDescTitle, false, func() {
-				a.phoneDesc, a.phoneDescTitle = "", ""
-			}, func() {
-				ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
-					ui.Text(c, desc).FontSize(15).LineHeight(1.58).Selectable()
+			if a.chromeActive && a.chrome != nil {
+				key := a.phoneDescTitle + "\x00" + a.phoneDesc
+				if a.chromeNativeDescKey != key {
+					a.chromeNativeDescKey = key
+					a.chrome.PresentTextSheet("简介", a.phoneDescTitle, a.phoneDesc, a.pal.dark)
+				}
+			} else {
+				desc := a.phoneDesc
+				a.phoneCardModal(c.Key("desc-sheet"), "desc-card", "简介", a.phoneDescTitle, false, func() {
+					a.phoneDesc, a.phoneDescTitle = "", ""
+				}, func() {
+					ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
+						ui.Text(c, desc).FontSize(15).LineHeight(1.58).Selectable()
+					})
 				})
-			})
+			}
+		} else {
+			a.chromeNativeDescKey = ""
 		}
 		a.phonePhotoViewer(c)
 		a.loginDialog(c)
@@ -1974,8 +1988,18 @@ func (a *app) phoneBottomSheetKeyed(c *ui.Context, dragKey, title string, height
 		panel.Absolute().Bottom(0).Left(left+(room-panelWidth)/2).Width(panelWidth).
 			Height(contentHeight+bottom).Padding(0, 0, bottom, 0).
 			Radius(28, 28, 0, 0).Clip().
-			Material(liquidGlass{Kind: glassSheet, OnDark: playbackColors}).
 			TextColor(fg).Label(title)
+		if a.chromeActive {
+			sheetBg := ui.RGBA(248, 249, 252, 0.96)
+			rim := ui.RGBA(0, 0, 0, 0.08)
+			if p.dark || playbackColors {
+				sheetBg = ui.RGBA(26, 28, 34, 0.94)
+				rim = ui.RGBA(255, 255, 255, 0.14)
+			}
+			panel.Background(sheetBg).Border(0.5, rim)
+		} else {
+			panel.Material(liquidGlass{Kind: glassSheet, OnDark: playbackColors})
+		}
 		ui.Box(c).Height(11).Shrink(0).Center().Children(func() {
 			ui.Box(c).Size(36, 5).Radius(2.5).Background(fg.Alpha(0.25)).Margin(6, 0, 0, 0)
 		})
@@ -2025,6 +2049,37 @@ func (a *app) phonePlaylistPicker(c *ui.Context) {
 		return
 	}
 	dismiss := func() { a.phoneAddTo = nil }
+	if a.chromeActive && a.chrome != nil {
+		trCopy := pick.track
+		dests := a.playlistDestinations(pick.from)
+		anchor := a.phoneMenuAnchor
+		dismiss()
+		if a.chromeMenuActions == nil {
+			a.chromeMenuActions = make(map[string]func())
+		}
+		items := make([]phonechrome.MenuItem, 0, len(dests)+1)
+		a.chromeMenuActions["pick:new"] = func() { a.newPlaylist(&trCopy) }
+		items = append(items, phonechrome.MenuItem{
+			ID:     "pick:new",
+			Title:  "新建歌单",
+			Symbol: "plus.circle",
+		})
+		for _, pl := range dests {
+			plID := pl.ID
+			id := fmt.Sprintf("pick:%d", plID)
+			a.chromeMenuActions[id] = func() { a.addTo(plID, &trCopy) }
+			items = append(items, phonechrome.MenuItem{
+				ID:     id,
+				Title:  pl.Name,
+				Symbol: "music.note.list",
+			})
+		}
+		a.chrome.PresentMenu(toChromeRect(anchor), phonechrome.MenuSpec{
+			Title: "添加到歌单",
+			Items: items,
+		}, a.pal.dark || a.nowPlaying)
+		return
+	}
 	fg := a.pal.text
 	if a.nowPlaying {
 		fg = white

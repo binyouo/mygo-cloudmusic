@@ -658,7 +658,7 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
 /// handling while simultaneously forwarding drags to the underlying MyGo
 /// SurfaceWindow so starting a vertical scroll gesture on a glass card never
 /// stalls the list.
-private final class ScrollAwareTapView: UIView {
+final class ScrollAwareTapView: UIView {
     weak var scrollTarget: UIView?
     var onTap: (() -> Void)?
     var onPressChanged: ((Bool) -> Void)?

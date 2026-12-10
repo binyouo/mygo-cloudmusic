@@ -34,7 +34,6 @@ final class NowPlayingGlassOverlayView: PassthroughView {
 
     // Portrait bottom action bar: compact Apple Music style circular/pill buttons
     private let bottomContainer = UIVisualEffectView(effect: nil)
-    private let bottomPass = PassthroughView()
     private let lyricsItem = NowPlayingActionOrb(symbol: "quote.bubble", accessibilityLabel: "歌词")
     private let commentsItem = NowPlayingActionOrb(symbol: "bubble.left", accessibilityLabel: "评论")
     private let queueItem = NowPlayingActionOrb(symbol: "list.bullet", accessibilityLabel: "待播清单")
@@ -63,7 +62,6 @@ final class NowPlayingGlassOverlayView: PassthroughView {
         bottomContainer.backgroundColor = .clear
         bottomContainer.overrideUserInterfaceStyle = .dark
         addSubview(bottomContainer)
-        bottomContainer.contentView.addSubview(bottomPass)
 
         lyricsItem.onTap = { [weak self] in
             ChromeHaptics.shared.selection()
@@ -77,9 +75,9 @@ final class NowPlayingGlassOverlayView: PassthroughView {
             ChromeHaptics.shared.light()
             self?.onOpenQueue?()
         }
-        bottomPass.addSubview(lyricsItem)
-        bottomPass.addSubview(commentsItem)
-        bottomPass.addSubview(queueItem)
+        bottomContainer.contentView.addSubview(lyricsItem)
+        bottomContainer.contentView.addSubview(commentsItem)
+        bottomContainer.contentView.addSubview(queueItem)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -243,7 +241,6 @@ final class NowPlayingGlassOverlayView: PassthroughView {
         super.layoutSubviews()
         titleActionsContainer.frame = bounds
         bottomContainer.frame = bounds
-        bottomPass.frame = bottomContainer.contentView.bounds
 
         if !likeGlass.isHidden {
             likeGlass.frame = player.likeRect

@@ -1,12 +1,15 @@
 package app
 
 import (
+	"fmt"
 	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+
+	"netease-music-mygo/internal/phonechrome"
 )
 
 // switchControl is a settings row's switch: the mobile control on the
@@ -505,7 +508,33 @@ func (a *app) settingsChoice(c *ui.Context, key, title, chosen string, choices [
 		ui.Icon(c, iconForward).Size(13, 13).TextColor(p.muted)
 	})
 	if trigger.Clicked() {
-		a.setPhoneMenuAnchor(trigger.Bounds())
+		anchor := trigger.Bounds()
+		if a.chromeActive && a.chrome != nil {
+			if a.chromeMenuActions == nil {
+				a.chromeMenuActions = make(map[string]func())
+			}
+			items := make([]phonechrome.MenuItem, len(choices))
+			for i, choice := range choices {
+				ch := choice
+				actionID := fmt.Sprintf("setting:%s:%d", key, i)
+				a.chromeMenuActions[actionID] = func() {
+					if ch != chosen {
+						apply(ch)
+					}
+				}
+				items[i] = phonechrome.MenuItem{
+					ID:      actionID,
+					Title:   ch,
+					Checked: ch == chosen,
+				}
+			}
+			a.chrome.PresentMenu(toChromeRect(anchor), phonechrome.MenuSpec{
+				Title: title,
+				Items: items,
+			}, a.pal.dark)
+			return
+		}
+		a.setPhoneMenuAnchor(anchor)
 		a.phoneSetting = key
 	}
 	if a.phoneSetting != key {

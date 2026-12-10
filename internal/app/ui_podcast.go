@@ -361,6 +361,18 @@ func (a *app) openPhoneProgramFrom(tr *netease.Track, origin ui.Rect, radius flo
 func (a *app) phoneProgramSheet(c *ui.Context) {
 	tr := a.phoneProgram
 	if tr == nil {
+		a.chromeNativeProgramShown = 0
+		return
+	}
+	if a.chromeActive && a.chrome != nil {
+		if a.chromeNativeProgramShown != tr.ProgramID {
+			a.chromeNativeProgramShown = tr.ProgramID
+			desc := strings.TrimSpace(tr.Description)
+			if desc == "" {
+				desc = "这期节目没有简介"
+			}
+			a.chrome.PresentTextSheet("节目简介", tr.Name, desc, a.pal.dark || a.nowPlaying)
+		}
 		return
 	}
 	ink := a.pal.text

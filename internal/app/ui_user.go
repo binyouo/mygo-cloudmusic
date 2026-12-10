@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/phonechrome"
 )
 
 // userDetail and userPlaylists load a user and their playlists from
@@ -318,12 +319,27 @@ func (a *app) userPhonePage(c *ui.Context, d *userData) {
 					}
 					if u.ArtistID != 0 {
 						ui.Row(c).Margin(2, 0, 0, 0).Children(func() {
-							btn := ui.ButtonBase(c.Key("user-artist")).Height(32).PaddingX(12).Radius(16).Center().
-								Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
-								TextColor(white).Label("歌手主页").OnClick(func() { a.openArtist(u.ArtistID) })
-							btn.Children(func() {
-								ui.Text(c, "歌手主页").FontSize(12.5).FontWeight(600)
-							})
+							if a.chromeActive {
+								artistID := u.ArtistID
+								slot := ui.Box(c.Key("user-artist")).Height(32).PaddingX(12).Radius(16).Center().Opacity(0).IgnoreInput(true).AccessHidden(true)
+								slot.Children(func() {
+									ui.Text(c, "歌手主页").FontSize(12.5).FontWeight(600)
+								})
+								a.addChromeSurface(c, slot, phonechrome.SurfaceItem{
+									ID:     "user-artist",
+									Kind:   "pill",
+									Radius: 16,
+									OnDark: true,
+									Label:  "歌手主页",
+								}, func(ui.Rect) { a.openArtist(artistID) })
+							} else {
+								btn := ui.ButtonBase(c.Key("user-artist")).Height(32).PaddingX(12).Radius(16).Center().
+									Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
+									TextColor(white).Label("歌手主页").OnClick(func() { a.openArtist(u.ArtistID) })
+								btn.Children(func() {
+									ui.Text(c, "歌手主页").FontSize(12.5).FontWeight(600)
+								})
+							}
 						})
 					}
 				})

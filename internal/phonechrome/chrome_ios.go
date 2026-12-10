@@ -130,5 +130,34 @@ func Connect(mainHandle, npHandle uintptr, post func(func()), onEvent func(Event
 				"anchor": anchor,
 			}})
 		},
+		presentTextPrompt: func(id, title, message, placeholder, initial, confirmTitle string, dark bool) {
+			enqueue(op{method: "presentTextPrompt", args: map[string]any{
+				"id":           id,
+				"title":        title,
+				"message":      message,
+				"placeholder":  placeholder,
+				"initial":      initial,
+				"confirmTitle": confirmTitle,
+				"dark":         dark,
+			}})
+		},
+		presentConfirm: func(id, title, message, confirmTitle string, destructive, dark bool) {
+			enqueue(op{method: "presentConfirm", args: map[string]any{
+				"id":           id,
+				"title":        title,
+				"message":      message,
+				"confirmTitle": confirmTitle,
+				"destructive":  destructive,
+				"dark":         dark,
+			}})
+		},
+		presentTextSheet: func(title, subtitle, body string, dark bool) {
+			enqueue(op{method: "presentTextSheet", args: map[string]any{
+				"title":    title,
+				"subtitle": subtitle,
+				"body":     body,
+				"dark":     dark,
+			}})
+		},
 	}
 }

@@ -13,11 +13,13 @@ final class CloudMusicChromePlugin: MyGoPlugin {
     private var mounted = false
 
     private let chromeOverlay = PassthroughView()
+    private let surfacesOverlay = PhoneGlassSurfacesOverlayView()
     private let libraryOverlay = PhoneGlassLibraryOverlayView()
     private let topBarView = PhoneGlassTopBarView()
     private let dockView = PhoneGlassDockView()
     private let transitionHost = NowPlayingTransitionHost()
     private let menuPresenter = PhoneGlassMenuPresenter()
+    private let modalPresenter = PhoneGlassModalPresenter()
     private let toastView = PhoneGlassToastView()
 
     private var lastTrack: PhoneGlassDockView.TrackModel?
@@ -25,6 +27,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
     private var lastTopBar: PhoneGlassTopBarView.State?
     private var lastPlayer: NowPlayingTransitionHost.PlayerModel?
     private var lastLibrary: PhoneGlassLibraryOverlayView.State?
+    private var lastSurfaces: PhoneGlassSurfacesOverlayView.State?
 
     private var accessibilityObservers: [NSObjectProtocol] = []
 
@@ -182,6 +185,32 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         menuPresenter.onAction = { actionId in
             Self.emit(["type": "menuAction", "actionId": actionId])
         }
+
+        surfacesOverlay.onAction = { actionId, anchor in
+            Self.emit([
+                "type": "surfaceAction",
+                "actionId": actionId,
+                "anchor": [
+                    "x": Double(anchor.minX),
+                    "y": Double(anchor.minY),
+                    "w": Double(anchor.width),
+                    "h": Double(anchor.height),
+                ],
+            ])
+        }
+
+        modalPresenter.onPromptSubmit = { actionId, text in
+            Self.emit(["type": "promptSubmitted", "actionId": actionId, "text": text])
+        }
+        modalPresenter.onConfirmAccept = { actionId in
+            Self.emit(["type": "confirmAccepted", "actionId": actionId])
+        }
+        modalPresenter.onDialogCancel = { actionId in
+            Self.emit(["type": "dialogCancelled", "actionId": actionId])
+        }
+        modalPresenter.onTextSheetClosed = {
+            Self.emit(["type": "textSheetClosed"])
+        }
     }
 
     private static func emit(_ payload: [String: Any]) {
@@ -259,6 +288,41 @@ final class CloudMusicChromePlugin: MyGoPlugin {
             }
             reply(.success(nil))
 
+        case "presentTextPrompt":
+            ensureMounted(force: false)
+            modalPresenter.presentTextPrompt(
+                id: args["id"] as? String ?? "",
+                title: args["title"] as? String ?? "",
+                message: args["message"] as? String ?? "",
+                placeholder: args["placeholder"] as? String ?? "",
+                initial: args["initial"] as? String ?? "",
+                confirmTitle: args["confirmTitle"] as? String ?? "确定",
+                dark: args["dark"] as? Bool ?? false
+            )
+            reply(.success(nil))
+
+        case "presentConfirm":
+            ensureMounted(force: false)
+            modalPresenter.presentConfirm(
+                id: args["id"] as? String ?? "",
+                title: args["title"] as? String ?? "",
+                message: args["message"] as? String ?? "",
+                confirmTitle: args["confirmTitle"] as? String ?? "确定",
+                destructive: args["destructive"] as? Bool ?? false,
+                dark: args["dark"] as? Bool ?? false
+            )
+            reply(.success(nil))
+
+        case "presentTextSheet":
+            ensureMounted(force: false)
+            modalPresenter.presentTextSheet(
+                title: args["title"] as? String ?? "",
+                subtitle: args["subtitle"] as? String ?? "",
+                body: args["body"] as? String ?? "",
+                dark: args["dark"] as? Bool ?? false
+            )
+            reply(.success(nil))
+
         default:
             reply(.failure(PluginFailure("NoMethod", method)))
         }
@@ -281,6 +345,12 @@ final class CloudMusicChromePlugin: MyGoPlugin {
             chromeOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             chromeHost.addSubview(chromeOverlay)
 
+            if surfacesOverlay.superview !== chromeOverlay {
+                surfacesOverlay.frame = chromeOverlay.bounds
+                surfacesOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                chromeOverlay.addSubview(surfacesOverlay)
+            }
+            surfacesOverlay.scrollTarget = mainSurface
             if libraryOverlay.superview !== chromeOverlay {
                 libraryOverlay.frame = chromeOverlay.bounds
                 libraryOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -298,6 +368,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
                 chromeOverlay.addSubview(dockView)
             }
             chromeOverlay.sendSubviewToBack(libraryOverlay)
+            chromeOverlay.sendSubviewToBack(surfacesOverlay)
             chromeHost.bringSubviewToFront(chromeOverlay)
         }
 
@@ -337,6 +408,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         dockView.refreshForAccessibility()
         topBarView.refreshForAccessibility()
         libraryOverlay.refreshForAccessibility()
+        surfacesOverlay.refreshForAccessibility()
         transitionHost.refreshForAccessibility()
         menuPresenter.refreshForAccessibility()
         toastView.refreshForAccessibility()
@@ -444,6 +516,41 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         lib.reduceTransparency = libDict["reduceTransparency"] as? Bool ?? false
         lib.highContrast = libDict["highContrast"] as? Bool ?? false
 
+        let surfDict = args["surfaces"] as? [String: Any] ?? [:]
+        var surf = PhoneGlassSurfacesOverlayView.State()
+        surf.visible = surfDict["visible"] as? Bool ?? false
+        surf.dark = surfDict["dark"] as? Bool ?? false
+        surf.accentHex = surfDict["accentHex"] as? String ?? "#e03131"
+        surf.reduceMotion = surfDict["reduceMotion"] as? Bool ?? false
+        surf.reduceTransparency = surfDict["reduceTransparency"] as? Bool ?? false
+        surf.highContrast = surfDict["highContrast"] as? Bool ?? false
+        if let rawItems = surfDict["items"] as? [[String: Any]] {
+            surf.items = rawItems.map { d in
+                var actions: [PhoneGlassSurfacesOverlayView.Action] = []
+                if let rawActs = d["actions"] as? [[String: Any]] {
+                    actions = rawActs.map { a in
+                        PhoneGlassSurfacesOverlayView.Action(
+                            id: a["id"] as? String ?? "",
+                            symbol: a["symbol"] as? String ?? "",
+                            label: a["label"] as? String ?? "",
+                            disabled: a["disabled"] as? Bool ?? false
+                        )
+                    }
+                }
+                return PhoneGlassSurfacesOverlayView.Item(
+                    id: d["id"] as? String ?? "",
+                    kind: d["kind"] as? String ?? "pill",
+                    rect: parseRect(d["rect"]),
+                    radius: CGFloat((d["radius"] as? NSNumber)?.doubleValue ?? 16),
+                    onDark: d["onDark"] as? Bool ?? false,
+                    symbol: d["symbol"] as? String ?? "",
+                    label: d["label"] as? String ?? "",
+                    disabled: d["disabled"] as? Bool ?? false,
+                    actions: actions
+                )
+            }
+        }
+
         // Dispatch per-section diffs so unrelated state updates never poke untouched glass views.
         let trackChanged = lastTrack != track
         if trackChanged || lastDock != dock {
@@ -455,6 +562,9 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         if lastLibrary != lib {
             libraryOverlay.apply(lib)
         }
+        if lastSurfaces != surf {
+            surfacesOverlay.apply(surf)
+        }
         if trackChanged || lastPlayer != pl {
             transitionHost.apply(player: pl, track: track)
         }
@@ -463,6 +573,7 @@ final class CloudMusicChromePlugin: MyGoPlugin {
         lastTopBar = top
         lastPlayer = pl
         lastLibrary = lib
+        lastSurfaces = surf
     }
 
     private func parseRect(_ raw: Any?) -> CGRect {

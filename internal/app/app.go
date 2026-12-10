@@ -203,9 +203,22 @@ type app struct {
 	chromeLibraryTabsOffsetY float32
 	chromeLibraryScrollY     float32
 	chromeLibraryWinW        float32
-	chromeLibraryScrollDelta float32
-	chromeLibrarySawLiked    bool
-	chromeLibrarySawTabs     bool
+	chromeLibraryScrollDelta  float32
+	chromeLibrarySawLiked     bool
+	chromeLibrarySawTabs      bool
+	chromeSurfaces            []phonechrome.SurfaceItem
+	chromeSurfaceHandlers     map[string]func(ui.Rect)
+	chromeSurfaceScrollY      float32
+	chromeSurfaceScrollDelta  float32
+	chromeSurfaceScrollPage   pageKind
+	chromeSurfaceScrollID     int64
+	chromeDetailCollecting    bool
+	chromeDetailActions       []phonechrome.SurfaceAction
+	chromeDetailHandlers      map[string]func(ui.Rect)
+	chromeNativeDialogShown   string
+	chromeNativeDescKey       string
+	chromeNativeProgramShown  int64
+	chromeNativePickerPending bool
 
 	route   route
 	history []route

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/phonechrome"
 	"netease-music-mygo/internal/player"
 )
 
@@ -104,10 +105,24 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 				})
 			})
 			if d.actions != nil {
-				actBar := ui.Row(c.Key("detail-actions")).Height(40).Radius(20).
-					Material(liquidGlass{Kind: glassClear, OnDark: true})
-				a.phoneDetailSecondaryFade(c, actBar)
-				actBar.Children(d.actions)
+				if a.chromeActive {
+					a.chromeDetailCollecting = true
+					a.chromeDetailActions = a.chromeDetailActions[:0]
+					if a.chromeDetailHandlers == nil {
+						a.chromeDetailHandlers = make(map[string]func(ui.Rect))
+					} else {
+						clear(a.chromeDetailHandlers)
+					}
+					ui.Box(c.Key("detail-actions-collect")).Absolute().Width(0).Height(0).Opacity(0).IgnoreInput(true).AccessHidden(true).Children(d.actions)
+					a.chromeDetailCollecting = false
+					actSlot := ui.Box(c.Key("detail-actions")).Height(40).Radius(20).Opacity(0).IgnoreInput(true).AccessHidden(true)
+					a.addChromeSurfaceBar(c, actSlot, "detail-actions", 20, true, a.chromeDetailActions, a.chromeDetailHandlers)
+				} else {
+					actBar := ui.Row(c.Key("detail-actions")).Height(40).Radius(20).
+						Material(liquidGlass{Kind: glassClear, OnDark: true})
+					a.phoneDetailSecondaryFade(c, actBar)
+					actBar.Children(d.actions)
+				}
 			}
 		})
 	})
@@ -137,6 +152,19 @@ func (a *app) phoneDetailHeader(c *ui.Context, d phoneDetail) {
 // phoneDetailSegment is one equal share of a detail page's action
 // capsule.
 func (a *app) phoneDetailSegment(c *ui.Context, icon *ui.SVG, label string, run func()) ui.Element {
+	if a.chromeDetailCollecting {
+		idx := len(a.chromeDetailActions)
+		id := fmt.Sprintf("detail-act:%d", idx)
+		a.chromeDetailActions = append(a.chromeDetailActions, phonechrome.SurfaceAction{
+			ID:     id,
+			Symbol: svgToSFSymbol(icon),
+			Label:  label,
+		})
+		if run != nil {
+			a.chromeDetailHandlers[id] = func(ui.Rect) { run() }
+		}
+		return ui.Box(c).Width(0).Height(0).Opacity(0).IgnoreInput(true).AccessHidden(true)
+	}
 	return ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(40).Center().Gap(5).Label(label).TextColor(white).OnClick(run).Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(15, 15)
@@ -147,6 +175,9 @@ func (a *app) phoneDetailSegment(c *ui.Context, icon *ui.SVG, label string, run 
 
 // phoneDetailDivider parts a detail action capsule's segments.
 func phoneDetailDivider(c *ui.Context) {
+	if c == nil {
+		return
+	}
 	ui.Box(c).Width(1).Height(16).Shrink(0).Background(white.Alpha(0.18))
 }
 

@@ -127,6 +127,34 @@ func (a *app) handleChromeEvent(ev phonechrome.Event) {
 		a.phoneMineGrid = !a.phoneMineGrid
 	case "libraryNewPlaylist":
 		a.newPlaylist(nil)
+	case "surfaceAction":
+		if fn := a.chromeSurfaceHandlers[ev.ActionID]; fn != nil {
+			fn(ui.Rect{X: ev.Anchor.X, Y: ev.Anchor.Y, W: ev.Anchor.W, H: ev.Anchor.H})
+		}
+	case "promptSubmitted":
+		a.chromeNativeDialogShown = ""
+		if ev.ActionID == "playlist-name" {
+			a.naming.name = ev.Text
+			a.submitName()
+		}
+	case "confirmAccepted":
+		a.chromeNativeDialogShown = ""
+		if ev.ActionID == "playlist-delete" {
+			a.deleteChosen()
+		}
+	case "dialogCancelled":
+		a.chromeNativeDialogShown = ""
+		switch ev.ActionID {
+		case "playlist-name":
+			a.naming.open = false
+		case "playlist-delete":
+			a.deleting.open = false
+		}
+	case "textSheetClosed":
+		a.chromeNativeDescKey = ""
+		a.chromeNativeProgramShown = 0
+		a.phoneDesc, a.phoneDescTitle = "", ""
+		a.phoneProgram = nil
 	case "playerLike":
 		if tr := a.pl.Current(); tr != nil && tr.LocalPath == "" {
 			a.toggleLike(tr)
@@ -194,19 +222,19 @@ func (a *app) handleChromeEvent(ev phonechrome.Event) {
 // expanded Dynamic Island, or dialog is covering the main SurfaceWindow so the
 // native Liquid Glass chrome can fade out cleanly without overlapping Go modals.
 func (a *app) phoneHasPageModal() bool {
+	nativeHandled := a.chromeActive && a.chrome != nil
 	return a.phoneTrackTarget != nil ||
 		a.phonePlaylistTarget != 0 ||
 		a.phoneAddTo != nil ||
-		a.phoneDesc != "" ||
+		(!nativeHandled && a.phoneDesc != "") ||
 		a.phonePhotoGallery != nil ||
 		a.phoneAlbumID != 0 ||
 		a.eventCommentOpen != 0 ||
-		a.phoneProgram != nil ||
+		(!nativeHandled && a.phoneProgram != nil) ||
 		a.phoneSetting != "" ||
 		a.phoneIslandOpen ||
 		a.login.open ||
-		a.naming.open ||
-		a.deleting.open
+		(!nativeHandled && (a.naming.open || a.deleting.open))
 }
 
 func (a *app) phoneChromeScrollSample() (y, maxY float32) {
@@ -506,13 +534,107 @@ func (a *app) syncPhoneChrome(c *ui.Context, tr *netease.Track, bottom float32) 
 		}
 	}
 
+	surfacesState := phonechrome.SurfacesState{
+		Visible:            !inFlow && !hasModal && len(a.chromeSurfaces) > 0,
+		Dark:               p.dark,
+		AccentHex:          phonechrome.FormatHex(p.accent.R, p.accent.G, p.accent.B),
+		ReduceMotion:       prefs.ReduceMotion,
+		ReduceTransparency: prefs.ReduceTransparency,
+		HighContrast:       prefs.HighContrast,
+		Items:              a.chromeSurfaces,
+	}
+
 	a.chrome.Sync(phonechrome.Snapshot{
-		Track:   track,
-		Dock:    dock,
-		TopBar:  topBar,
-		Player:  playerState,
-		Library: libraryState,
+		Track:    track,
+		Dock:     dock,
+		TopBar:   topBar,
+		Player:   playerState,
+		Library:  libraryState,
+		Surfaces: surfacesState,
 	})
+}
+
+// beginChromeSurfaces resets the per-frame dynamic native UIGlassEffect list
+// and computes current-frame scroll compensation for the active browsing page.
+func (a *app) beginChromeSurfaces() {
+	a.chromeSurfaces = a.chromeSurfaces[:0]
+	if a.chromeSurfaceHandlers == nil {
+		a.chromeSurfaceHandlers = make(map[string]func(ui.Rect))
+	} else {
+		clear(a.chromeSurfaceHandlers)
+	}
+	curY := float32(a.ps().Y)
+	if a.chromeSurfaceScrollPage == a.route.page && a.chromeSurfaceScrollID == a.route.id {
+		a.chromeSurfaceScrollDelta = a.chromeSurfaceScrollY - curY
+	} else {
+		a.chromeSurfaceScrollDelta = 0
+	}
+	a.chromeSurfaceScrollY = curY
+	a.chromeSurfaceScrollPage = a.route.page
+	a.chromeSurfaceScrollID = a.route.id
+}
+
+func (a *app) addChromeSurface(c *ui.Context, el ui.Element, item phonechrome.SurfaceItem, onTap func(ui.Rect)) {
+	r := el.LayoutBounds()
+	if r.W <= 0 || r.H <= 0 {
+		c.Invalidate()
+		return
+	}
+	r.Y += a.chromeSurfaceScrollDelta
+	item.Rect = toChromeRect(r)
+	a.chromeSurfaces = append(a.chromeSurfaces, item)
+	if onTap != nil {
+		a.chromeSurfaceHandlers[item.ID] = onTap
+	}
+}
+
+func (a *app) addChromeSurfaceBar(c *ui.Context, el ui.Element, id string, radius float32, onDark bool, actions []phonechrome.SurfaceAction, handlers map[string]func(ui.Rect)) {
+	if len(actions) == 0 {
+		return
+	}
+	r := el.LayoutBounds()
+	if r.W <= 0 || r.H <= 0 {
+		c.Invalidate()
+		return
+	}
+	r.Y += a.chromeSurfaceScrollDelta
+	a.chromeSurfaces = append(a.chromeSurfaces, phonechrome.SurfaceItem{
+		ID:      id,
+		Kind:    "bar",
+		Rect:    toChromeRect(r),
+		Radius:  radius,
+		OnDark:  onDark,
+		Actions: append([]phonechrome.SurfaceAction(nil), actions...),
+	})
+	for k, fn := range handlers {
+		a.chromeSurfaceHandlers[k] = fn
+	}
+}
+
+func svgToSFSymbol(icon *ui.SVG) string {
+	switch icon {
+	case iconPlus:
+		return "plus"
+	case iconCheck:
+		return "checkmark"
+	case iconShare:
+		return "square.and.arrow.up"
+	case iconComment:
+		return "bubble.left"
+	case iconHeartFill:
+		return "heart.fill"
+	case iconHeart:
+		return "heart"
+	case iconX:
+		return "xmark"
+	case iconMore:
+		return "ellipsis"
+	case iconPlay:
+		return "play.fill"
+	case iconShuffle:
+		return "shuffle"
+	}
+	return ""
 }
 
 func toChromeRect(r ui.Rect) phonechrome.Rect {
@@ -575,14 +697,24 @@ func (a *app) phoneNowPlayingWindowView(c *ui.Context) {
 	a.phoneProgramSheet(c.Key("np-program-sheet"))
 	a.phonePlaylistPicker(c.Key("np-playlist-picker"))
 	if a.phoneDesc != "" {
-		desc := a.phoneDesc
-		a.phoneCardModal(c.Key("np-desc-sheet"), "desc-card", "简介", a.phoneDescTitle, true, func() {
-			a.phoneDesc, a.phoneDescTitle = "", ""
-		}, func() {
-			ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
-				ui.Text(c, desc).FontSize(15).LineHeight(1.58).Selectable()
+		if a.chrome != nil {
+			key := a.phoneDescTitle + "\x00" + a.phoneDesc
+			if a.chromeNativeDescKey != key {
+				a.chromeNativeDescKey = key
+				a.chrome.PresentTextSheet("简介", a.phoneDescTitle, a.phoneDesc, true)
+			}
+		} else {
+			desc := a.phoneDesc
+			a.phoneCardModal(c.Key("np-desc-sheet"), "desc-card", "简介", a.phoneDescTitle, true, func() {
+				a.phoneDesc, a.phoneDescTitle = "", ""
+			}, func() {
+				ui.Scroll(c.Key("desc-body")).Grow(1).MinHeight(0).Padding(4, 4).Children(func() {
+					ui.Text(c, desc).FontSize(15).LineHeight(1.58).Selectable()
+				})
 			})
-		})
+		}
+	} else {
+		a.chromeNativeDescKey = ""
 	}
 	// Mount login & playlist dialogs inside npWin when Now Playing is active so
 	// liking while signed out or creating a new playlist is never hidden behind npWin.

@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/phonechrome"
 )
 
 // The 我的 tab: the listener's profile paired on the first row with the
@@ -321,17 +322,36 @@ func (a *app) phoneLibraryGridCard(c *ui.Context, pl *netease.Playlist, saved bo
 		a.phoneNavArt(art, target)
 		art.Children(func() {
 			a.coverFill(c, pl.Cover(), 400, 12)
-			more := ui.ButtonBase(c.Key("grid-more")).Absolute().Top(6).Right(6).Size(32, 32).Radius(16).Center().
-				Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
-				TextColor(white).Label("歌单操作：" + pl.Name)
-			more.Children(func() {
-				ui.Icon(c, iconMore).Size(15, 15)
-			})
-			if more.Clicked() {
-				anchor := more.Bounds()
-				if !a.presentNativePlaylistMenu(pl, anchor) {
-					a.setPhoneMenuAnchor(anchor)
-					a.phonePlaylistTarget = pl.ID
+			if a.chromeActive {
+				plCopy := pl
+				more := ui.Box(c.Key("grid-more")).Absolute().Top(6).Right(6).Size(32, 32).Radius(16).
+					Opacity(0).IgnoreInput(true).AccessHidden(true)
+				a.addChromeSurface(c, more, phonechrome.SurfaceItem{
+					ID:     fmt.Sprintf("grid-more:%d", pl.ID),
+					Kind:   "orb",
+					Radius: 16,
+					OnDark: true,
+					Symbol: "ellipsis",
+					Label:  "歌单操作：" + pl.Name,
+				}, func(anchor ui.Rect) {
+					if !a.presentNativePlaylistMenu(plCopy, anchor) {
+						a.setPhoneMenuAnchor(anchor)
+						a.phonePlaylistTarget = plCopy.ID
+					}
+				})
+			} else {
+				more := ui.ButtonBase(c.Key("grid-more")).Absolute().Top(6).Right(6).Size(32, 32).Radius(16).Center().
+					Material(liquidGlass{Kind: glassClear, Interactive: true, OnDark: true}).
+					TextColor(white).Label("歌单操作：" + pl.Name)
+				more.Children(func() {
+					ui.Icon(c, iconMore).Size(15, 15)
+				})
+				if more.Clicked() {
+					anchor := more.Bounds()
+					if !a.presentNativePlaylistMenu(pl, anchor) {
+						a.setPhoneMenuAnchor(anchor)
+						a.phonePlaylistTarget = pl.ID
+					}
 				}
 			}
 		})
