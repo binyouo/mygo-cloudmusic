@@ -25,9 +25,8 @@ final class NowPlayingGlassOverlayView: PassthroughView {
     private var lastMenuSpec: NativeMenuSpec?
     private var overlayVisible = false
 
-    // Upper Like + More clear glass container
+    // Upper Like + More native iOS 26 .regular UIGlassEffect orbs inside UIGlassContainerEffect
     private let titleActionsContainer = UIVisualEffectView(effect: nil)
-    private let titleActionsPass = PassthroughView()
     private let likeGlass = UIVisualEffectView(effect: nil)
     private let likeBtn = UIButton(type: .system)
     private let moreGlass = UIVisualEffectView(effect: nil)
@@ -47,12 +46,11 @@ final class NowPlayingGlassOverlayView: PassthroughView {
         titleActionsContainer.backgroundColor = .clear
         titleActionsContainer.overrideUserInterfaceStyle = .dark
         addSubview(titleActionsContainer)
-        titleActionsContainer.contentView.addSubview(titleActionsPass)
 
         likeBtn.accessibilityLabel = "喜欢"
         likeBtn.addTarget(self, action: #selector(tapLike), for: .touchUpInside)
         likeGlass.contentView.addSubview(likeBtn)
-        titleActionsPass.addSubview(likeGlass)
+        titleActionsContainer.contentView.addSubview(likeGlass)
 
         let moreCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         moreBtn.setImage(UIImage(systemName: "ellipsis", withConfiguration: moreCfg), for: .normal)
@@ -60,7 +58,7 @@ final class NowPlayingGlassOverlayView: PassthroughView {
         moreBtn.accessibilityLabel = "更多"
         moreBtn.addTarget(self, action: #selector(tapMoreFallback), for: .touchUpInside)
         moreGlass.contentView.addSubview(moreBtn)
-        titleActionsPass.addSubview(moreGlass)
+        titleActionsContainer.contentView.addSubview(moreGlass)
 
         bottomContainer.backgroundColor = .clear
         bottomContainer.overrideUserInterfaceStyle = .dark
@@ -143,11 +141,12 @@ final class NowPlayingGlassOverlayView: PassthroughView {
             likeBtn.accessibilityTraits = next.liked ? [.button, .selected] : .button
 
             let likeRad = min(next.likeRect.width, next.likeRect.height) * 0.5
+            let likeTint: UIColor? = next.liked ? accent.withAlphaComponent(0.26) : nil
             LiquidGlassFactory.applyGlass(
                 to: likeGlass,
-                clear: true,
+                clear: false,
                 interactive: true,
-                tint: nil,
+                tint: likeTint,
                 dark: true,
                 cornerRadius: likeRad,
                 reduceTransparency: reduceTrans,
@@ -159,7 +158,7 @@ final class NowPlayingGlassOverlayView: PassthroughView {
             let moreRad = min(next.moreRect.width, next.moreRect.height) * 0.5
             LiquidGlassFactory.applyGlass(
                 to: moreGlass,
-                clear: true,
+                clear: false,
                 interactive: true,
                 tint: nil,
                 dark: true,
@@ -243,7 +242,6 @@ final class NowPlayingGlassOverlayView: PassthroughView {
     override func layoutSubviews() {
         super.layoutSubviews()
         titleActionsContainer.frame = bounds
-        titleActionsPass.frame = titleActionsContainer.contentView.bounds
         bottomContainer.frame = bounds
         bottomPass.frame = bottomContainer.contentView.bounds
 

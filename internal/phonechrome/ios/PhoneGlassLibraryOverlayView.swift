@@ -47,7 +47,6 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
     // beneath the fixed top navigation bar.
     private let likedClipView = PassthroughView()
     private let likedContainer = UIVisualEffectView(effect: nil)
-    private let likedPass = PassthroughView()
     private let likedCardGlass = UIVisualEffectView(effect: nil)
     private let likedTouch = ScrollAwareTapView()
     private let heartBadge = UIView()
@@ -63,7 +62,6 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
 
     // Unified UIGlassContainerEffect for the 创建歌单/收藏歌单 + Grid/List + "+" row.
     private let tabsContainer = UIVisualEffectView(effect: nil)
-    private let tabsPass = PassthroughView()
     private let tabsSegmentGlass = UIVisualEffectView(effect: nil)
     private let segmentSelectionPill = UIView()
     private let segmentDivider = UIView()
@@ -87,7 +85,6 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
 
         likedContainer.backgroundColor = .clear
         likedClipView.addSubview(likedContainer)
-        likedContainer.contentView.addSubview(likedPass)
 
         setupLikedCard()
         setupTabsBar()
@@ -135,7 +132,7 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
         likedCountLabel.isUserInteractionEnabled = false
         likedTouch.addSubview(likedCountLabel)
 
-        likedPass.addSubview(likedCardGlass)
+        likedContainer.contentView.addSubview(likedCardGlass)
 
         // Independent interactive UIGlassEffect Heart-Mode pill inside the same container.
         heartPillTouch.onTap = { [weak self] in
@@ -158,13 +155,12 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
         heartPillLabel.isUserInteractionEnabled = false
         heartPillTouch.addSubview(heartPillLabel)
 
-        likedPass.addSubview(heartPillGlass)
+        likedContainer.contentView.addSubview(heartPillGlass)
     }
 
     private func setupTabsBar() {
         tabsContainer.backgroundColor = .clear
         addSubview(tabsContainer)
-        tabsContainer.contentView.addSubview(tabsPass)
 
         segmentDivider.isUserInteractionEnabled = false
         tabsSegmentGlass.contentView.addSubview(segmentDivider)
@@ -187,18 +183,41 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
         segmentPan.cancelsTouchesInView = true
         segmentPan.delegate = self
         tabsSegmentGlass.contentView.addGestureRecognizer(segmentPan)
-        tabsPass.addSubview(tabsSegmentGlass)
+        tabsContainer.contentView.addSubview(tabsSegmentGlass)
 
         layoutOrbBtn.addTarget(self, action: #selector(tapToggleGrid), for: .touchUpInside)
         layoutOrbGlass.contentView.addSubview(layoutOrbBtn)
-        tabsPass.addSubview(layoutOrbGlass)
+        tabsContainer.contentView.addSubview(layoutOrbGlass)
 
         let plusCfg = UIImage.SymbolConfiguration(pointSize: 16.5, weight: .semibold)
         newPlaylistOrbBtn.setImage(UIImage(systemName: "plus", withConfiguration: plusCfg), for: .normal)
         newPlaylistOrbBtn.accessibilityLabel = "新建歌单"
         newPlaylistOrbBtn.addTarget(self, action: #selector(tapNewPlaylist), for: .touchUpInside)
         newPlaylistOrbGlass.contentView.addSubview(newPlaylistOrbBtn)
-        tabsPass.addSubview(newPlaylistOrbGlass)
+        tabsContainer.contentView.addSubview(newPlaylistOrbGlass)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        if !tabsContainer.isHidden, tabsContainer.alpha > 0.01 {
+            for glass in [tabsSegmentGlass, layoutOrbGlass, newPlaylistOrbGlass] {
+                guard !glass.isHidden, glass.alpha > 0.01 else { continue }
+                let local = convert(point, to: glass)
+                if glass.bounds.insetBy(dx: -3, dy: -3).contains(local) {
+                    return glass.hitTest(local, with: event) ?? glass
+                }
+            }
+        }
+        if !likedClipView.isHidden, !likedContainer.isHidden, likedClipView.frame.contains(point) {
+            for glass in [heartPillGlass, likedCardGlass] {
+                guard !glass.isHidden, glass.alpha > 0.01 else { continue }
+                let local = convert(point, to: glass)
+                if glass.bounds.contains(local) {
+                    return glass.hitTest(local, with: event) ?? glass
+                }
+            }
+        }
+        return nil
     }
 
     override func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
@@ -376,7 +395,6 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
             let clipTop = navBottom
             likedClipView.frame = CGRect(x: 0, y: clipTop, width: bounds.width, height: max(0, bounds.height - clipTop))
             likedContainer.frame = likedClipView.bounds
-            likedPass.frame = likedContainer.contentView.bounds
 
             let r = state.likedRect
             let localY = r.minY - clipTop
@@ -434,7 +452,6 @@ final class PhoneGlassLibraryOverlayView: PassthroughView, UIGestureRecognizerDe
         // 2. 创建歌单/收藏歌单 + Grid/List + "+" toolbar row (pins cleanly below nav bar)
         if !tabsContainer.isHidden {
             tabsContainer.frame = bounds
-            tabsPass.frame = tabsContainer.contentView.bounds
 
             let r = state.tabsRect
             let pinnedY = navBottom + 8
