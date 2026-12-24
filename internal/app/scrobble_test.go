@@ -24,7 +24,8 @@ func newScrobbler(got *[]recorded) *scrobbler {
 // boundScrobbler records when start and play leave the scrobbler.
 func boundScrobbler(started *[]int64, got *[]recorded, closed *int) *scrobbler {
 	s := &scrobbler{}
-	s.bind = func(id int64) playbackBinding {
+	s.bind = func(tr *netease.Track) playbackBinding {
+		id := tr.ID
 		return playbackBinding{
 			start: func() { *started = append(*started, id) },
 			settle: func(played time.Duration) {
@@ -66,7 +67,7 @@ func TestScrobbleStartsOnlyOnPlayback(t *testing.T) {
 	}
 }
 
-// A playback is settled once it crosses four fifths, with its measured duration.
+// Regression: a play was told as it crossed four fifths, so a song heard whole counted for four fifths of its time. It is told once, as it ends.
 func TestScrobblesASongOnceHeardEnough(t *testing.T) {
 	var got []recorded
 	s := newScrobbler(&got)
@@ -74,11 +75,12 @@ func TestScrobblesASongOnceHeardEnough(t *testing.T) {
 	for pos := time.Duration(0); pos <= 60*time.Second; pos += 5 * time.Second {
 		s.note(tr, pos, true)
 	}
-	if len(got) != 1 || got[0].id != 7 || got[0].played != 60*time.Second {
-		t.Fatalf("reported at the threshold %v", got)
+	if len(got) != 0 {
+		t.Fatalf("reported while playing %v", got)
 	}
-	s.stop()
-	if len(got) != 1 || got[0].id != 7 || got[0].played != 60*time.Second {
+	s.note(tr, 65*time.Second, true)
+	s.note(tr, 70*time.Second, false)
+	if len(got) != 1 || got[0].id != 7 || got[0].played != 70*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 	s.stop()
@@ -248,7 +250,7 @@ func TestScrobbleSettlesAtEnd(t *testing.T) {
 	}
 	s.note(tr, 40*time.Second, false)
 	s.stop()
-	if len(got) != 1 || got[0].played != 35*time.Second {
+	if len(got) != 1 || got[0].played != 40*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -256,7 +258,7 @@ func TestScrobbleSettlesAtEnd(t *testing.T) {
 // A settled playback uses the account-bound closure from its start.
 func TestScrobbleKeepsBoundReporter(t *testing.T) {
 	account, got := 1, 0
-	s := &scrobbler{bind: func(int64) playbackBinding {
+	s := &scrobbler{bind: func(*netease.Track) playbackBinding {
 		owner := account
 		return playbackBinding{settle: func(time.Duration) { got = owner }}
 	}}
@@ -286,7 +288,7 @@ func TestScrobbleSeekToZeroDoesNotSettle(t *testing.T) {
 		s.note(tr, pos, true)
 	}
 	s.stop()
-	if len(got) != 1 || got[0].played != 35*time.Second {
+	if len(got) != 1 || got[0].played != 40*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 }
@@ -338,7 +340,7 @@ func TestScrobbleFlushKeepsPartialPlayback(t *testing.T) {
 		s.note(tr, pos, true)
 	}
 	s.stop()
-	if len(got) != 1 || got[0].played != 80*time.Second {
+	if len(got) != 1 || got[0].played != 90*time.Second {
 		t.Fatalf("reported %v", got)
 	}
 	if len(started) != 1 {

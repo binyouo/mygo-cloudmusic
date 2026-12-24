@@ -96,7 +96,7 @@ func eapiPostWithJar(ctx context.Context, path string, data map[string]any, out 
 		"os":          client["os"],
 		"appver":      client["appver"],
 		"versioncode": "140",
-		"mobilename":  "",
+		"mobilename":  client["mobilename"],
 		"buildver":    fmt.Sprint(time.Now().Unix()),
 		"resolution":  "1920x1080",
 		"channel":     client["channel"],

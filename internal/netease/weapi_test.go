@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -60,7 +61,7 @@ func TestWeapiSealsLikeTheWebsite(t *testing.T) {
 
 // A scrobble names a song; there is nothing to post for a local file.
 func TestScrobbleNeedsASong(t *testing.T) {
-	if err := Scrobble(0, 0, time.Minute, ""); err == nil {
+	if err := NewPlaybackReporter(0, 0).Play(context.Background(), time.Minute); err == nil {
 		t.Fatal("scrobbled a song without an ID")
 	}
 }
