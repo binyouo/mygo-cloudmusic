@@ -24,8 +24,8 @@ const scrobbleMin = time.Second
 const scrobbleStep = 10 * time.Second
 
 // playbackBinding owns the ordered network reports of one playback. start
-// goes when the song starts; settle goes once enough of it was heard. close
-// releases the binding whether or not the playback counted.
+// goes when the song starts; settle goes as it ends, if enough of it was
+// heard. close releases the binding whether or not the playback counted.
 type playbackBinding struct {
 	start  func()
 	settle func(time.Duration)
@@ -36,7 +36,7 @@ type playbackBinding struct {
 // and settles it when it gives way to another or the app quits.
 type scrobbler struct {
 	report  func(id int64, played time.Duration)
-	bind    func(id int64) playbackBinding
+	bind    func(t *netease.Track) playbackBinding
 	binding playbackBinding
 
 	id      int64
@@ -65,7 +65,7 @@ func (s *scrobbler) note(t *netease.Track, pos time.Duration, playing bool) {
 		if !s.started {
 			s.started = true
 			if s.bind != nil {
-				s.binding = s.bind(s.id)
+				s.binding = s.bind(t)
 				if s.binding.start != nil {
 					s.binding.start()
 				}
@@ -92,10 +92,9 @@ func (s *scrobbler) note(t *netease.Track, pos time.Duration, playing bool) {
 		s.play = false
 		s.heard += s.far - s.from
 	}
-	// A counted play is due as soon as enough of the song has been heard,
-	// not only when it ends: the event's arrival time then resembles how it
-	// was heard, and an interrupted process does not lose it.
-	s.reportIfEnough()
+	// The play is due when it ends, not as soon as it counts: told at four
+	// fifths, every song heard to its end would miss the last fifth of its
+	// time in the listener's history.
 	if !playing && s.length > 0 && pos >= s.length {
 		s.stop()
 	}
@@ -215,12 +214,12 @@ type playbackEvent struct {
 }
 
 // bindPlayback captures the account when the song starts. Its channel keeps
-// startplay before play even when a short song finishes before the first
+// _plv before _pld even when a short song finishes before the first
 // response returns; network failures never block audio playback.
-func (a *app) bindPlayback(id int64) playbackBinding {
-	source := a.pl.Source()
-	reporter := netease.NewPlaybackReporter(id, source.ID, source.Kind)
-	events := make(chan playbackEvent, 2)
+func (a *app) bindPlayback(t *netease.Track) playbackBinding {
+	id := t.ID
+	reporter := netease.NewPlaybackReporter(id, t.Length())
+	events := make(chan playbackEvent, 3) // all there are, so none blocks
 	var closeOnce sync.Once
 	a.scrobbleWork.Add(1)
 	go func() {
@@ -240,9 +239,12 @@ func (a *app) bindPlayback(id int64) playbackBinding {
 		events <- playbackEvent{action: action, send: send}
 	}
 	return playbackBinding{
-		start: func() { enqueue("startplay", reporter.Start) },
+		start: func() {
+			enqueue("_plv", reporter.Start)
+			enqueue("device name", reporter.NameDevice)
+		},
 		settle: func(played time.Duration) {
-			enqueue("play", func(ctx context.Context) error { return reporter.Play(ctx, played) })
+			enqueue("_pld", func(ctx context.Context) error { return reporter.Play(ctx, played) })
 		},
 		close: func() { closeOnce.Do(func() { close(events) }) },
 	}

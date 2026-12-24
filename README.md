@@ -34,6 +34,7 @@ go test ./...        # 运行测试
 
 - [MyGo](https://github.com/egoist/mygo)：原生应用框架
 - [NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)：登录与 API
+- [NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)、[netease-report-listen-song](https://github.com/folltoshe/netease-report-listen-song)：听歌记录的日志格式
 - [UnblockNeteaseMusic/server](https://github.com/UnblockNeteaseMusic/server)：波点音源，见 `LICENSE.unblock` 与 `LICENSE.unblock-GPL`
 - [folia-major](https://github.com/chthollyphile/folia-major)：歌词动画
 - [Apple Music-like Lyrics](https://github.com/amll-dev/applemusic-like-lyrics)：流动背景与歌词景深的设计参考；原生 Go 实现
