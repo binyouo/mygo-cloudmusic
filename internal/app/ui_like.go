@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -20,28 +21,18 @@ var (
 	programsLiked = netease.ProgramsLiked
 )
 
-// loadLiked loads the listener's liked songs.
-func (a *app) loadLiked(uid int64) {
-	go func() {
-		ids, err := netease.LikedIDs(uid)
-		a.post(func() {
-			if err != nil || a.profile == nil || a.profile.UserID != uid {
-				return
-			}
-			a.liked = make(map[int64]bool, len(ids))
-			for _, id := range ids {
-				a.liked[id] = true
-			}
-		})
-	}()
-}
-
 // toggleLike likes a song or an episode, or unlikes it, at once in the app
 // and then with NetEase, which may refuse: the heart goes back then. Signed
 // out, it asks the listener to sign in.
 func (a *app) toggleLike(tr *netease.Track) {
+	if tr.LocalPath != "" {
+		a.toggleLocalLike(tr)
+		return
+	}
 	if a.profile == nil {
-		a.showMain()
+		if !a.wallpaper.active {
+			a.showMain()
+		}
 		a.openLogin()
 		return
 	}
@@ -49,30 +40,7 @@ func (a *app) toggleLike(tr *netease.Track) {
 		a.toggleProgramLike(tr.ProgramID)
 		return
 	}
-	if a.liked == nil {
-		a.liked = map[int64]bool{}
-	}
-	id, like := tr.ID, !a.liked[tr.ID]
-	a.setLiked(id, like)
-	go func() {
-		err := likeSong(id, like)
-		a.post(func() {
-			if err != nil {
-				a.setLiked(id, !like)
-				a.toast = "操作失败，请稍后再试"
-				return
-			}
-			// The liked songs' playlist changed: load it anew when shown.
-			for _, pl := range a.mine {
-				if pl.SpecialType == 5 {
-					delete(a.playlists, pl.ID)
-					if a.route.page == pagePlaylist && a.route.id == pl.ID {
-						a.loadPlaylist(pl.ID, false)
-					}
-				}
-			}
-		})
-	}()
+	a.toggleSongLike(tr.ID)
 }
 
 func (a *app) toggleProgramLike(id int64) {
@@ -80,17 +48,23 @@ func (a *app) toggleProgramLike(id int64) {
 	a.setProgramLiked(id, like)
 	go func() {
 		err := likeProgram(id, like)
-		a.post(func() {
-			if err != nil {
-				a.setProgramLiked(id, !like)
-				a.toast = "操作失败，请稍后再试"
-			}
-		})
+		a.post(func() { a.programLikeAnswered(id, like, err) })
 	}()
+}
+
+func (a *app) programLikeAnswered(id int64, like bool, err error) {
+	if err == nil {
+		return
+	}
+	a.setProgramLiked(id, !like)
+	a.toast = "操作失败，请稍后再试"
 }
 
 // isLiked reports whether the listener likes tr, a song or an episode.
 func (a *app) isLiked(tr *netease.Track) bool {
+	if tr.LocalPath != "" {
+		return a.localLiked(tr.ID)
+	}
 	if tr.ProgramID != 0 {
 		return a.likedPrograms[tr.ProgramID]
 	}
@@ -106,7 +80,7 @@ func (a *app) likeCurrent() {
 	}
 	a.toggleLike(tr)
 	switch {
-	case a.profile == nil:
+	case tr.LocalPath == "" && a.profile == nil:
 		return // asked to sign in
 	case !a.isLiked(tr):
 		a.toast = "已取消喜欢"
@@ -193,13 +167,15 @@ func (a *app) likeButton(c *ui.Context, tr *netease.Track, size float32, color u
 	// The burst goes on a wrapper, which the heart's pop does not scale.
 	wrap := ui.Box(c).Center()
 	var b ui.Element
-	wrap.Children(func() { b = iconButton(c, icon, size, color, label) })
+	wrap.Children(func() {
+		b = iconButton(c, icon, size, color, label)
+	})
 	scale := b.AnimateTo("pop", 1, ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: 0.55}})
 	b.Scale(scale, scale)
 	burst := ui.Local(wrap, "burst", func() time.Time { return time.Time{} })
 	if b.Clicked() {
 		switch {
-		case a.profile == nil:
+		case tr.LocalPath == "" && a.profile == nil:
 		case liked:
 			b.Jump("pop", 0.8)
 		default:
@@ -207,6 +183,9 @@ func (a *app) likeButton(c *ui.Context, tr *netease.Track, size float32, color u
 			*burst = c.Now()
 		}
 		a.toggleLike(tr)
+		if a.phone {
+			mygo.Haptics.Light()
+		}
 	}
 	if !burst.IsZero() {
 		start, accent := *burst, a.pal.accent

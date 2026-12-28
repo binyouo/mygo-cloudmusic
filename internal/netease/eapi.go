@@ -2,6 +2,7 @@ package netease
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/md5"
 	"crypto/rand"
@@ -27,15 +28,17 @@ import (
 // NeteaseCloudMusicApi project's does.
 
 const (
-	eapiDomain = "https://interfacepc.music.163.com"
-	eapiKey    = "e82ckenh8dichen8"
-	eapiUA     = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
+	eapiDomain     = "https://interfacepc.music.163.com"
+	eapiKey        = "e82ckenh8dichen8"
+	eapiAppVersion = "3.1.17.204416"
+	// Keep the HTTP identity consistent with the PC identity in header and cookies.
+	eapiUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/" + eapiAppVersion
 )
 
 // The desktop client this app speaks as.
 var eapiClient = map[string]string{
 	"os":      "pc",
-	"appver":  "3.1.17.204416",
+	"appver":  eapiAppVersion,
 	"osver":   "Microsoft-Windows-10-Professional-build-19045-64bit",
 	"channel": "netease",
 }
@@ -78,22 +81,31 @@ func device() string {
 // data, and decodes the JSON it answers into out. The cookies it sets, the
 // session's among them, go in the jar.
 func eapiPost(path string, data map[string]any, out any) error {
+	return eapiPostAs(path, data, out, eapiDomain, eapiClient, eapiUA)
+}
+
+func eapiPostAs(path string, data map[string]any, out any, domain string, client map[string]string, userAgent string) error {
+	jar := currentHTTPClient().Jar
+	return eapiPostWithJar(context.Background(), path, data, out, domain, client, userAgent, jar.Cookies(siteURL), jar)
+}
+
+func eapiPostWithJar(ctx context.Context, path string, data map[string]any, out any, domain string, client map[string]string, userAgent string, cookies []*http.Cookie, jar http.CookieJar) error {
 	header := map[string]string{
-		"osver":       eapiClient["osver"],
+		"osver":       client["osver"],
 		"deviceId":    device(),
-		"os":          eapiClient["os"],
-		"appver":      eapiClient["appver"],
+		"os":          client["os"],
+		"appver":      client["appver"],
 		"versioncode": "140",
-		"mobilename":  "",
+		"mobilename":  client["mobilename"],
 		"buildver":    fmt.Sprint(time.Now().Unix()),
 		"resolution":  "1920x1080",
-		"channel":     eapiClient["channel"],
+		"channel":     client["channel"],
 		"requestId":   fmt.Sprintf("%d_%04d", time.Now().UnixMilli(), time.Now().Nanosecond()%1000),
 		"__csrf":      "",
 	}
-	for _, c := range httpClient.Jar.Cookies(siteURL) {
+	for _, c := range cookies {
 		switch c.Name {
-		case "MUSIC_U", "NMTID":
+		case "MUSIC_U", "MUSIC_A", "NMTID":
 			header[c.Name] = c.Value
 		case "__csrf":
 			header["__csrf"] = c.Value
@@ -105,7 +117,7 @@ func eapiPost(path string, data map[string]any, out any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest("POST", eapiDomain+"/eapi/"+strings.TrimPrefix(path, "/api/"),
+	req, err := http.NewRequestWithContext(ctx, "POST", domain+"/eapi/"+strings.TrimPrefix(path, "/api/"),
 		strings.NewReader(url.Values{"params": {params}}.Encode()))
 	if err != nil {
 		return err
@@ -115,21 +127,24 @@ func eapiPost(path string, data map[string]any, out any) error {
 		cookie = append(cookie, url.QueryEscape(k)+"="+url.QueryEscape(v))
 	}
 	req.Header.Set("Cookie", strings.Join(cookie, "; "))
-	req.Header.Set("User-Agent", eapiUA)
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// Sent by hand: the jar would add the site's cookies to these.
-	res, err := (&http.Client{Timeout: httpClient.Timeout}).Do(req)
+	res, err := (&http.Client{Timeout: currentHTTPClient().Timeout}).Do(req)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	// Keep what it sets for the site, whichever host set it.
-	if set := res.Cookies(); len(set) > 0 {
+	if set := res.Cookies(); jar != nil && len(set) > 0 {
 		for _, c := range set {
 			c.Domain = ""
 			c.Path = "/"
 		}
-		httpClient.Jar.SetCookies(siteURL, set)
+		jar.SetCookies(siteURL, set)
+	}
+	if jar == nil && (res.StatusCode < 200 || res.StatusCode >= 300) {
+		return &playbackError{kind: "http", code: res.StatusCode}
 	}
 	body, err := io.ReadAll(res.Body)
 	if err != nil {

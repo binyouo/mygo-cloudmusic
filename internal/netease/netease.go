@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,13 +35,16 @@ type Album struct {
 }
 
 type Track struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Artists  []Artist `json:"ar"`
-	Album    Album    `json:"al"`
-	Duration int64    `json:"dt"` // milliseconds
-	Fee      int      `json:"fee"`
-	Alias    []string `json:"alia"`
+	LocalPath       string   `json:"localPath,omitempty"`
+	LocalLyrics     string   `json:"localLyrics,omitempty"`
+	LocalLyricsPath string   `json:"localLyricsPath,omitempty"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Artists         []Artist `json:"ar"`
+	Album           Album    `json:"al"`
+	Duration        int64    `json:"dt"` // milliseconds
+	Fee             int      `json:"fee"`
+	Alias           []string `json:"alia"`
 	// Reason says why a daily recommendation was picked.
 	Reason string `json:"reason"`
 	// Privilege is what the listener may do with the track, if known.
@@ -132,8 +136,10 @@ type Playlist struct {
 		UserID   int64  `json:"userId"`
 		Nickname string `json:"nickname"`
 	} `json:"creator"`
-	Tracks   []Track `json:"tracks"`
-	TrackIDs []struct {
+	Tracks []Track `json:"tracks"`
+	// TrackOffset counts IDs resolved, including songs no longer available.
+	TrackOffset int `json:"-"`
+	TrackIDs    []struct {
 		ID int64 `json:"id"`
 	} `json:"trackIds"`
 	// Preview holds a chart's top songs, as its card shows them.
@@ -160,11 +166,15 @@ type apiError struct {
 }
 
 func get(path string, query url.Values, out any) error {
+	return getWithContext(context.Background(), path, query, out)
+}
+
+func getWithContext(ctx context.Context, path string, query url.Values, out any) error {
 	u := apiBase + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return err
 	}
@@ -181,9 +191,13 @@ func post(path string, form url.Values, out any) error {
 }
 
 func do(req *http.Request, out any) error {
+	return doWithClient(currentHTTPClient(), req, out)
+}
+
+func doWithClient(client *http.Client, req *http.Request, out any) error {
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Referer", apiBase+"/")
-	res, err := httpClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -288,16 +302,33 @@ func PlaylistDetail(id int64) (*Playlist, error) {
 	// play, as Stan's: the songs' details say right.
 	detailPrivileges(p.Tracks)
 	// Long playlists list only their first tracks in full: the rest by id.
-	if len(p.Tracks) < len(p.TrackIDs) {
-		var ids []int64
-		for _, t := range p.TrackIDs[len(p.Tracks):min(len(p.TrackIDs), 1000)] {
-			ids = append(ids, t.ID)
-		}
-		more, err := SongDetails(ids)
-		if err == nil {
-			p.Tracks = append(p.Tracks, more...)
+	end := min(len(p.TrackIDs), 1000)
+	known := make(map[int64]Track, len(p.Tracks))
+	for _, tr := range p.Tracks {
+		known[tr.ID] = tr
+	}
+	var missing []int64
+	for _, tr := range p.TrackIDs[:end] {
+		if _, ok := known[tr.ID]; !ok {
+			missing = append(missing, tr.ID)
 		}
 	}
+	more, err := SongDetails(missing)
+	if err != nil {
+		return nil, err
+	}
+	for _, tr := range more {
+		known[tr.ID] = tr
+	}
+	if end > 0 {
+		p.Tracks = nil
+		for _, tr := range p.TrackIDs[:end] {
+			if song, ok := known[tr.ID]; ok {
+				p.Tracks = append(p.Tracks, song)
+			}
+		}
+	}
+	p.TrackOffset = end
 	return p, nil
 }
 
@@ -413,7 +444,7 @@ func Lossless(level string) bool { return level == "lossless" || level == "hires
 // the eapi, which carries the session, so VIP songs play for subscribers.
 func SongURL(id int64, level string) (*Stream, error) {
 	var res struct {
-		Code int `json:"code"`
+		apiError
 		Data []struct {
 			Stream
 			URL           string          `json:"url"`
@@ -428,6 +459,16 @@ func SongURL(id int64, level string) (*Stream, error) {
 	data := map[string]any{"ids": fmt.Sprintf("[%d]", id), "level": level, "encodeType": encode}
 	if err := eapiPost("/api/song/enhance/player/url/v1", data, &res); err != nil {
 		return nil, err
+	}
+	if res.Code != 200 {
+		message := res.Message
+		if message == "" {
+			message = res.Msg
+		}
+		if message == "" {
+			return nil, fmt.Errorf("获取音源失败（%d）", res.Code)
+		}
+		return nil, fmt.Errorf("获取音源失败（%d）：%s", res.Code, message)
 	}
 	if len(res.Data) == 0 || res.Data[0].URL == "" {
 		return nil, ErrUnavailable
@@ -454,36 +495,55 @@ func SongURL(id int64, level string) (*Stream, error) {
 	return &s, nil
 }
 
+type lyricResponse struct {
+	apiError
+	Lrc struct {
+		Lyric string `json:"lyric"`
+	} `json:"lrc"`
+	Tlyric struct {
+		Lyric string `json:"lyric"`
+	} `json:"tlyric"`
+	Yrc struct {
+		Lyric string `json:"lyric"`
+	} `json:"yrc"`
+}
+
 // Lyrics returns a track's timed lyrics, their translation if any, and
 // its word-timed lyrics (YRC) where NetEase has them, which only the
 // desktop client's API serves.
 func Lyrics(id int64) (lrc, translation, yrc string, err error) {
-	var res struct {
-		Lrc struct {
-			Lyric string `json:"lyric"`
-		} `json:"lrc"`
-		Tlyric struct {
-			Lyric string `json:"lyric"`
-		} `json:"tlyric"`
-	}
+	return fetchLyricResponses(id, get, eapiPost)
+}
+
+func fetchLyricResponses(id int64, web func(string, url.Values, any) error, desktop func(string, map[string]any, any) error) (lrc, translation, yrc string, err error) {
+	var res, words lyricResponse
 	q := url.Values{"id": {strconv.FormatInt(id, 10)}, "lv": {"1"}, "tv": {"-1"}}
-	if err = get("/api/song/lyric", q, &res); err != nil {
-		return "", "", "", err
-	}
-	var words struct {
-		Yrc struct {
-			Lyric string `json:"lyric"`
-		} `json:"yrc"`
-	}
+	webErr := web("/api/song/lyric", q, &res)
 	data := map[string]any{"id": strconv.FormatInt(id, 10), "cp": false, "tv": 0, "lv": 0, "rv": 0, "kv": 0, "yv": 0, "ytv": 0, "yrv": 0}
-	if eapiPost("/api/song/lyric/v1", data, &words) == nil {
+	desktopErr := desktop("/api/song/lyric/v1", data, &words)
+	if desktopErr == nil && words.Code != 200 {
+		desktopErr = fmt.Errorf("netease: /api/song/lyric/v1: code %d %s", words.Code, words.Message)
+	}
+	if webErr != nil && desktopErr != nil {
+		return "", "", "", errors.Join(webErr, desktopErr)
+	}
+	if desktopErr == nil {
 		yrc = words.Yrc.Lyric
+		if res.Lrc.Lyric == "" {
+			res.Lrc.Lyric = words.Lrc.Lyric
+		}
+		if res.Tlyric.Lyric == "" {
+			res.Tlyric.Lyric = words.Tlyric.Lyric
+		}
 	}
 	return res.Lrc.Lyric, res.Tlyric.Lyric, yrc, nil
 }
 
 // Sized asks the image CDN for a picture of n×n pixels.
 func Sized(pic string, n int) string {
+	if strings.HasPrefix(pic, "file:") {
+		return pic
+	}
 	if pic == "" {
 		return ""
 	}
@@ -493,12 +553,15 @@ func Sized(pic string, n int) string {
 
 // Fetch returns what is at url, as a cover the image CDN serves.
 func Fetch(url string) ([]byte, error) {
+	if strings.HasPrefix(url, "file:") {
+		return readLocalArtwork(url)
+	}
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", UserAgent)
-	res, err := httpClient.Do(req)
+	res, err := currentHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

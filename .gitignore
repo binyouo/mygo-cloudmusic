@@ -1,5 +1,13 @@
 /build/
+/resources/automix/
+/internal/player/soxr_source_*.c
 /.mygo/
 mygo_windows_*.syso
 /netease-music-mygo
 /node_modules/
+/AGENTS.md
+/docs/ryugi/
+/.ryugi/
+/.archify/
+/.artideck/
+.DS_Store

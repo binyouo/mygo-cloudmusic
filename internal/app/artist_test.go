@@ -41,9 +41,13 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 
 	tt.Advance(time.Second)
 	tt.Frame()
-	if err := tt.Click("丙"); err != nil {
-		t.Fatal(err)
+	// A single artist also labels its rich-text parent; clicking the visible
+	// text directly exercises the link rather than Tester's parent-target check.
+	link, ok := tt.Find("丙")
+	if !ok {
+		t.Fatal("no artist link")
 	}
+	tt.ClickAt(link.X+link.W/2, link.Y+link.H/2)
 	tt.Frame()
 	if a.route != (route{page: pageArtist, id: 13}) {
 		t.Fatalf("a row's artist opened %+v", a.route)
@@ -57,6 +61,36 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 	tt.Frame()
 	if a.route.id != 12 {
 		t.Errorf("back went to %+v", a.route)
+	}
+}
+
+// An artist with an account of their own links to their user page, and a
+// user who is an artist links back to their artist page.
+func TestArtistAndUserPagesLink(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.artists[12] = &artistData{profile: &netease.ArtistProfile{
+		Artist:    netease.Artist{ID: 12, Name: "乙"},
+		AccountID: 34,
+		Songs:     []netease.Track{{ID: 2, Name: "起风了", Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}},
+	}}
+	a.users[34] = &userData{user: &netease.User{UserID: 34, Nickname: "乙本人", ArtistID: 12}}
+	a.open(route{page: pageArtist, id: 12})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("用户主页"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route != (route{page: pageUser, id: 34}) {
+		t.Fatalf("the artist's account opened %+v", a.route)
+	}
+	if err := tt.Click("歌手主页"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route != (route{page: pageArtist, id: 12}) {
+		t.Fatalf("the user's artist page opened %+v", a.route)
 	}
 }
 

@@ -9,16 +9,19 @@ import (
 // Event is something posted to an account's feed: words, pictures, and
 // maybe what it shares.
 type Event struct {
-	ID       int64 `json:"id"`
-	Time     int64 `json:"eventTime"` // Unix milliseconds
-	User     User  `json:"user"`
+	ID       int64  `json:"id"`
+	ThreadID string `json:"threadId"`  // the thread NetEase likes and comments it by
+	Time     int64  `json:"eventTime"` // Unix milliseconds
+	User     User   `json:"user"`
+	Liked    bool   `json:"liked"` // by the listener signed in
 	Pictures []struct {
 		SquareURL string `json:"squareUrl"`
 	} `json:"pics"`
 	Info struct {
-		LikedCount   int `json:"likedCount"`
-		CommentCount int `json:"commentCount"`
-		ShareCount   int `json:"shareCount"`
+		LikedCount   int  `json:"likedCount"`
+		CommentCount int  `json:"commentCount"`
+		ShareCount   int  `json:"shareCount"`
+		Liked        bool `json:"liked"`
 	} `json:"info"`
 	Content EventContent `json:"-"`
 }
@@ -90,6 +93,32 @@ func Events(uid int64, limit int, before int64) (events []Event, last int64, mor
 	}
 	for _, e := range res.Events {
 		e.Content = decodeEvent(e.JSON)
+		e.Event.Liked = e.Event.Liked || e.Event.Info.Liked
+		events = append(events, e.Event)
+	}
+	return events, res.LastTime, res.More, nil
+}
+
+// FollowFeed returns up to limit events of the accounts the listener
+// follows, posted before a time in Unix milliseconds, or the latest ones
+// for -1, with the time of the last returned to go on from, and whether
+// there are more. It wants the listener signed in.
+func FollowFeed(limit int, before int64) (events []Event, last int64, more bool, err error) {
+	var res struct {
+		Events []struct {
+			Event
+			JSON string `json:"json"`
+		} `json:"event"`
+		LastTime int64 `json:"lasttime"`
+		More     bool  `json:"more"`
+	}
+	q := url.Values{"pagesize": {strconv.Itoa(limit)}, "lasttime": {strconv.FormatInt(before, 10)}}
+	if err := get("/api/v1/event/get", q, &res); err != nil {
+		return nil, 0, false, err
+	}
+	for _, e := range res.Events {
+		e.Content = decodeEvent(e.JSON)
+		e.Event.Liked = e.Event.Liked || e.Event.Info.Liked
 		events = append(events, e.Event)
 	}
 	return events, res.LastTime, res.More, nil

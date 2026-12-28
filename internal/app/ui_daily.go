@@ -48,8 +48,7 @@ func (a *app) dailyCard(c *ui.Context, now time.Time) {
 	if len(songs) == 0 {
 		return
 	}
-	w, _ := c.Size()
-	inner := w - sidebarWidth - 2*pagePad
+	inner := a.contentWidth(c) - 2*a.pagePadding()
 	still := c.Preferences().ReduceMotion
 	art := a.art.get(netease.Sized(songs[0].Album.PicURL, 600), true)
 	card := ui.ButtonBase(c.Key("daily")).Height(dailyHeight).Radius(dailyRadius).FocusRing(false).Label("每日推荐").TextColor(white)
@@ -103,7 +102,7 @@ func (a *app) dailyCard(c *ui.Context, now time.Time) {
 			if showStack {
 				cx = r.X + r.W - dailyPadX - stackWidth + sleeveLeft + sleeveSize/2 + recordOut(out)
 			}
-			drawDailyBackdrop(p, r, backdrop, deep, rich, glow, cx, float32(spin.angle), sweep)
+			drawDailyBackdrop(p, r, backdrop, deep, rich, glow, cx, float32(spin.ripple), sweep)
 			// The day, set huge and faint after the words, cut off by the
 			// foot, where the covers leave it room.
 			if showDay {
@@ -185,10 +184,10 @@ func dailyColors(art *artwork) (deep, rich, glow ui.Color) {
 
 // drawDailyBackdrop paints the daily card in r: a gradient of the cover's
 // colors, the cover itself blurred faintly through it, a glow where the
-// record turns at cx, and grooves rippling out from it, which travel as
-// the record turns to angle; and, as sweep goes from 0 to 1, a sheen
+// record turns at cx, and grooves rippling out from it by whole points;
+// as sweep goes from 0 to 1, a sheen
 // crossing it.
-func drawDailyBackdrop(p *ui.Painter, r ui.Rect, blurred *ui.Bitmap, deep, rich, glow ui.Color, cx, angle, sweep float32) {
+func drawDailyBackdrop(p *ui.Painter, r ui.Rect, blurred *ui.Bitmap, deep, rich, glow ui.Color, cx, ripple, sweep float32) {
 	cy := r.Y + r.H/2
 	p.Clip(r, dailyRadius, func() {
 		p.FillGradient(r, ui.LinearGradient{Angle: 100, Oklab: true, Stops: []ui.GradientStop{
@@ -204,12 +203,10 @@ func drawDailyBackdrop(p *ui.Painter, r ui.Rect, blurred *ui.Bitmap, deep, rich,
 		// The glow behind the record, and light from above.
 		p.Shadow(ui.Rect{X: cx - 60, Y: cy - 60, W: 120, H: 120}, 60, 0, 0, 140, 30, glow.Alpha(0.32))
 		p.Shadow(ui.Rect{X: r.X + r.W*0.3, Y: r.Y - 80, W: r.W * 0.4, H: 40}, 20, 0, 0, 120, 0, white.Alpha(0.08))
-		// Grooves rippling out, fainter as they go, travelling a groove a
-		// turn by whole pixels of the screen, which the rings are drawn
-		// at: the card around the record is drawn again only as they move
-		// one, not for each frame the record turns.
-		const gap = 18
-		off := float32(math.Round(float64(angle/360*gap*p.Scale()))) / p.Scale()
+		// Grooves move one point at a time, three times a second at full
+		// speed, so most of the card stays unchanged between those steps.
+		const gap = rippleGap
+		off := float32(math.Floor(float64(ripple)))
 		for rr := float32(recordSize/2+6) + off; rr < r.W; rr += gap {
 			a := 0.05 * (1 - (rr-recordSize/2)/(r.H*1.6))
 			if a <= 0.004 {
@@ -243,9 +240,14 @@ func b2f(b bool) float32 {
 // fast it turns, as a part of a turntable's speed, which eases up and
 // glides to a stop.
 type spinState struct {
-	angle, speed float64
-	last         time.Time
+	angle, ripple, speed float64
+	last                 time.Time
 }
+
+const (
+	rippleGap    = 18
+	ripplePeriod = 6.0 // seconds per groove
+)
 
 // step turns the record on to now, its speed easing to to, and reports
 // whether it still turns.
@@ -261,6 +263,7 @@ func (s *spinState) step(now time.Time, to float64) bool {
 	}
 	// 33⅓ turns a minute.
 	s.angle = math.Mod(s.angle+s.speed*dt*200, 360)
+	s.ripple = math.Mod(s.ripple+s.speed*dt*rippleGap/ripplePeriod, rippleGap)
 	return s.speed > 0
 }
 
@@ -340,7 +343,7 @@ func (a *app) dailyPlayButton(c *ui.Context, songs []netease.Track, ours, playin
 		if ours {
 			a.pl.TogglePlay()
 		} else {
-			a.pl.PlayQueue(songs, firstPlayable(songs))
+			a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
 		}
 	}
 }
@@ -374,7 +377,7 @@ func (a *app) dailyPicks(c *ui.Context, songs []netease.Track, ours bool) {
 				})
 			})
 			if row.Clicked() {
-				a.pl.PlayQueue(songs, i)
+				a.pl.PlayQueueFrom(songs, i, player.QueueSource{Kind: "recommend"})
 			}
 		}
 	})
@@ -482,6 +485,25 @@ func (a *app) dailyPage(c *ui.Context) {
 	s := a.pageShimmer(c)
 	header := func(c *ui.Context) {
 		p := a.pal
+		if a.phone {
+			d := phoneDetail{
+				title: "每日推荐",
+				count: len(songs),
+				play: func() {
+					if a.pl.Shuffle() {
+						a.pl.ToggleShuffle()
+					}
+					a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
+				},
+				shuffle: func() { a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "recommend"}) },
+			}
+			if len(songs) > 0 {
+				d.cover = songs[0].Album.PicURL
+				d.meta = fmt.Sprintf("%d月%d日", now.Month(), now.Day())
+			}
+			a.phoneDetailHeader(c, d)
+			return
+		}
 		ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 26, 0).Children(func() {
 			a.dailyArt(c, now, 212)
 			ui.Column(c).Gap(8).Children(func() {
@@ -501,13 +523,10 @@ func (a *app) dailyPage(c *ui.Context) {
 						if a.pl.Shuffle() {
 							a.pl.ToggleShuffle()
 						}
-						a.pl.PlayQueue(songs, firstPlayable(songs))
+						a.pl.PlayQueueFrom(songs, 0, player.QueueSource{Kind: "recommend"})
 					}
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
-						if !a.pl.Shuffle() {
-							a.pl.ToggleShuffle()
-						}
-						a.pl.PlayQueue(songs, firstPlayable(songs))
+						a.pl.PlayShuffledFrom(songs, player.QueueSource{Kind: "recommend"})
 					}
 				})
 			})

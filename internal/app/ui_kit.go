@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -30,8 +32,8 @@ func paletteFor(t *ui.Theme) palette {
 	if t.Dark {
 		return palette{
 			dark:      true,
-			bg:        ui.Hex("#141416"),
-			sidebar:   ui.Hex("#1c1c1f"),
+			bg:        ui.Hex("#1a1a20"),
+			sidebar:   ui.Hex("#232329"),
 			text:      ui.Hex("#f5f5f7"),
 			muted:     ui.RGBA(235, 235, 245, 0.56),
 			faint:     ui.RGBA(235, 235, 245, 0.3),
@@ -74,20 +76,32 @@ func playButton(c *ui.Context, playing bool, size float32, color ui.Color) ui.El
 	return b
 }
 
-// playPause draws the icon of b, a button that plays and pauses: as it
-// goes from one to the other, the icon going shrinks and fades as the one
-// coming grows in, with a little spring.
+// playPause draws the icon of b, a button that plays and pauses, as
+// Apple's Now Playing does: two glyph layers cross, the one coming
+// popping in on a loose spring as the one going snaps out on a tight
+// one, and the whole button gives a little pulse as they cross.
 func playPause(c *ui.Context, b ui.Element, playing bool, size float32) {
 	to := float32(0)
 	if playing {
 		to = 1
 	}
-	v := b.AnimateTo("playing", to, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.3}})
-	ui.Box(c).Size(size, size).Children(func() {
+	// Apple MediaCoreUI's PlayPauseStop.ca: the incoming glyph springs in
+	// (damping 30, mass 2, stiffness 300), the outgoing snaps out
+	// (damping 58.16, mass 1, stiffness 845.74).
+	in := b.AnimateTo("pp-in", to, ui.Animation{Spring: ui.SpringOptions{Mass: 2, Stiffness: 300, Damping: 30}})
+	out := b.AnimateTo("pp-out", to, ui.Animation{Spring: ui.SpringOptions{Mass: 1, Stiffness: 845.74, Damping: 58.1632}})
+	// The origin layer's pulse: a scale bump that follows how fast the
+	// incoming glyph is moving.
+	pulse := 1 + min(abs32(b.Velocity("pp-in"))*0.04, 0.08)
+	box := ui.Box(c).Size(size, size).TransformOrigin(0.5, 0.5)
+	if pulse > 1.001 {
+		box.Scale(pulse, pulse)
+	}
+	box.Children(func() {
 		for _, icon := range []struct {
 			svg   *ui.SVG
 			shown float32
-		}{{iconPlay, 1 - v}, {iconPause, v}} {
+		}{{iconPlay, 1 - out}, {iconPause, in}} {
 			if icon.shown <= 0.01 {
 				continue
 			}
@@ -137,9 +151,12 @@ func pillButton(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.E
 
 // cover shows an artwork, or a placeholder of the same size while it loads.
 func (a *app) cover(c *ui.Context, url string, px int, size, radius float32) ui.Element {
+	return a.coverTile(c, bitmap(a.art.get(netease.Sized(url, px), false)), size, radius)
+}
+
+func (a *app) coverTile(c *ui.Context, bmp *ui.Bitmap, size, radius float32) ui.Element {
 	p := a.pal
 	box := ui.Box(c).Size(size, size).Radius(radius).Center()
-	bmp := bitmap(a.art.get(netease.Sized(url, px), false))
 	in := artIn(box, bmp)
 	if in < 1 {
 		box.Background(p.hover)
@@ -194,24 +211,47 @@ func artImage(c *ui.Context, bmp *ui.Bitmap, radius, in float32) {
 	}
 }
 
+// clockTable caches formatted durations for 0:00..9:59 so steady frames
+// never allocate formatting track lengths or playback clocks.
+var clockTable = func() [600]string {
+	var t [600]string
+	for s := range t {
+		t[s] = fmt.Sprintf("%d:%02d", s/60, s%60)
+	}
+	return t
+}()
+
 // clock formats a duration as minutes and seconds.
 func clock(d time.Duration) string {
-	if d < 0 {
-		d = 0
+	if d <= 0 {
+		return clockTable[0]
 	}
 	s := int(d.Round(time.Second) / time.Second)
-	return fmt.Sprintf("%d:%02d", s/60, s%60)
+	if s < len(clockTable) {
+		return clockTable[s]
+	}
+	var buf [16]byte
+	b := strconv.AppendInt(buf[:0], int64(s/60), 10)
+	b = append(b, ':')
+	sec := s % 60
+	b = append(b, byte('0'+sec/10), byte('0'+sec%10))
+	return string(b)
 }
 
 // plays formats a play count as people in China read it.
 func plays(n float64) string {
+	var buf [32]byte
 	switch {
 	case n >= 1e8:
-		return fmt.Sprintf("%.1f亿", n/1e8)
+		b := strconv.AppendFloat(buf[:0], n/1e8, 'f', 1, 64)
+		b = append(b, "亿"...)
+		return string(b)
 	case n >= 1e4:
-		return fmt.Sprintf("%.0f万", n/1e4)
+		b := strconv.AppendInt(buf[:0], int64(math.Round(n/1e4)), 10)
+		b = append(b, "万"...)
+		return string(b)
 	default:
-		return fmt.Sprintf("%.0f", n)
+		return strconv.FormatInt(int64(math.Round(n)), 10)
 	}
 }
 
@@ -301,7 +341,9 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 	at := parts.Track.AnimateTo("at", float32(*selected), ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}})
 	n := len(labels)
 	dark := t.Dark
-	parts.Track.Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
+	// The control hugs its segments, as macOS draws it: placed in a column
+	// it would otherwise stretch the whole width with dead track.
+	parts.Track.Width(float32(n)*width + 2*inset).Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
 		// Hairlines between segments, but beside the capsule.
 		for i := 1; i < n; i++ {
 			if d := float32(i) - at; d > -1 && d < 2 {
@@ -328,6 +370,18 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 	return *selected != before
 }
 
+// countBadge is the red count a navigation entry wears for what waits
+// there, as NetEase's own entries do; past 99 it just says 99+.
+func countBadge(c *ui.Context, n int) {
+	label := "99+"
+	if n <= 99 {
+		label = fmt.Sprint(n)
+	}
+	ui.Box(c).Height(16).MinWidth(16).PaddingX(4).Radius(8).Center().Background(ui.RGB(250, 80, 78)).Children(func() {
+		ui.Text(c, label).FontSize(10).FontWeight(700).TextColor(ui.Hex("#ffffff")).SingleLine()
+	})
+}
+
 // paged is how a list loaded a page at a time is coming along.
 type paged struct {
 	loaded  bool // whether the first page came
@@ -337,8 +391,8 @@ type paged struct {
 }
 
 // pageFoot ends a list loaded a page at a time, asking next for the next
-// page once it is within a screen of coming into view: where the last
-// failed, it says so, with a button to try again.
+// page once it scrolls into view: where the last failed, it says so,
+// with a button to try again.
 func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 	foot := ui.Row(c.Key("foot")).Height(56).Gap(12).Center()
 	foot.Children(func() {
@@ -347,13 +401,13 @@ func (a *app) pageFoot(c *ui.Context, pg *paged, next func()) {
 			ui.Text(c, "正在加载…").FontSize(12.5).TextColor(a.pal.muted)
 		case pg.err != "":
 			ui.Text(c, pg.err).FontSize(12.5).TextColor(a.pal.muted)
-			if ui.Button(c.Key("retry"), "重试").Clicked() {
+			if a.settingButton(c, "retry", "重试", false).Clicked() {
 				next()
 			}
 		}
 	})
 	_, h := c.Size()
-	if b := foot.Bounds(); pg.more && !pg.loading && pg.err == "" && b.W > 0 && b.Y < 2*h {
+	if b := foot.Bounds(); pg.more && !pg.loading && pg.err == "" && b.W > 0 && b.Y < h {
 		next()
 	}
 }

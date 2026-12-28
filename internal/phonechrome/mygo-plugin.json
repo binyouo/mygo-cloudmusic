@@ -1,0 +1,10 @@
+{
+  "mobile": {
+    "id": "cloudmusic_chrome",
+    "ios": {
+      "sources": ["ios/*.swift"],
+      "class": "CloudMusicChromePlugin",
+      "frameworks": ["UIKit", "QuartzCore"]
+    }
+  }
+}

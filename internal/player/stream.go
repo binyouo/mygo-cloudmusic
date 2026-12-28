@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/audio"
 	gomp3 "github.com/hajimehoshi/go-mp3"
@@ -316,7 +317,7 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 }
 
 // A stream decodes a download for package audio, and measures the
-// spectrum of what it decodes, for the visualizers: an MP3's or a FLAC's.
+// spectrum of what it decodes, for the visualizers: MP3, FLAC or Ogg Vorbis.
 type stream interface {
 	audio.Decoder
 	Close() error
@@ -324,12 +325,17 @@ type stream interface {
 	source() (*download, *spectrum)
 }
 
-// openStream opens the song dl fetches, MP3 or FLAC, as its first bytes
+// openStream opens the song dl fetches, MP3, FLAC or Ogg, as its first bytes
 // say. An MP3 says nothing of its length: durationMs is it.
 func openStream(dl *download, durationMs int64) (stream, error) {
 	off := id3Size(dl)
-	if dl.waitFor(off+4) >= off+4 && string(dl.peek(off, 4)) == "fLaC" {
-		return openFLACStream(dl)
+	if dl.waitFor(off+4) >= off+4 {
+		switch string(dl.peek(off, 4)) {
+		case "fLaC":
+			return openFLACStream(dl)
+		case "OggS":
+			return openOggStream(dl, durationMs)
+		}
 	}
 	return openMP3Stream(dl, durationMs)
 }
@@ -351,6 +357,8 @@ func openShared(dl *download, durationMs int64) (stream, error) {
 		s.spec, s.drop = nil, dl.release
 	case *flacStream:
 		s.spec, s.drop = nil, dl.release
+	case *oggStream:
+		s.spec, s.drop = nil, dl.release
 	}
 	return s, nil
 }
@@ -359,29 +367,38 @@ func openShared(dl *download, durationMs int64) (stream, error) {
 // are encoded at a constant bit rate, so time and bytes are in proportion.
 // It also measures the spectrum of what it decodes, for the visualizers.
 type mp3Stream struct {
-	dl      *download
-	dec     *gomp3.Decoder
-	rate    int
-	frames  int64 // the song's length in frames, from its duration
-	start   int64 // the first audio frame's byte, after the ID3 tag
-	pos     int64 // the frame decoded next
-	skip    int   // bytes of decoded audio to drop after a seek
-	buf     []byte
-	spec    *spectrum
-	drop    func() // lets the download go, as the stream closes
-	closeMu sync.Once
+	dl                    *download
+	dec                   *gomp3.Decoder
+	rate                  int
+	frames                int64 // the song's length in frames, from its duration
+	start                 int64 // the first audio frame's byte, after the ID3 tag
+	pos                   int64 // the frame decoded next
+	skip                  int   // bytes of decoded audio to drop after a seek
+	buf                   []byte
+	spec                  *spectrum
+	drop                  func()
+	closeMu               sync.Once
+	trim                  bool
+	lead, samplesPerFrame int64
+	offsets               []int64
 }
 
 func openMP3Stream(dl *download, durationMs int64) (*mp3Stream, error) {
-	s := &mp3Stream{dl: dl, drop: dl.Close}
-	dec, err := gomp3.NewDecoder(&downloadReader{d: dl})
+	s := &mp3Stream{dl: dl, start: id3Size(dl), drop: dl.Close}
+	audioStart, lead, length, spf, trim := mp3Gapless(dl, s.start)
+	if trim {
+		s.start, s.lead, s.frames, s.samplesPerFrame, s.trim = audioStart, lead, length, spf, true
+		s.skip = int(lead) * 4
+	}
+	dec, err := gomp3.NewDecoder(&downloadReader{d: dl, pos: s.start})
 	if err != nil {
 		return nil, err
 	}
 	s.dec, s.rate = dec, dec.SampleRate()
-	s.frames = durationMs * int64(s.rate) / 1000
-	s.start = id3Size(dl)
-	s.spec = newSpectrum(s.rate, s.frames)
+	if !trim {
+		s.frames = durationMs * int64(s.rate) / 1000
+	}
+	s.spec = newSpectrum(s.rate)
 	return s, nil
 }
 
@@ -401,7 +418,16 @@ func (s *mp3Stream) Channels() int   { return 2 }
 func (s *mp3Stream) Len() int64      { return s.frames }
 
 func (s *mp3Stream) Read(dst []float32) (int, error) {
+	if s.trim {
+		if s.pos >= s.frames {
+			return 0, io.EOF
+		}
+		dst = dst[:min(int64(len(dst)), (s.frames-s.pos)*2)]
+	}
 	n := len(dst) / 2 * 4
+	if n == 0 {
+		return 0, nil
+	}
 	if cap(s.buf) < n {
 		s.buf = make([]byte, n)
 	}
@@ -439,6 +465,19 @@ func (s *mp3Stream) Read(dst []float32) (int, error) {
 const preroll = 4 * 1152
 
 func (s *mp3Stream) SetPosition(frame int64) error {
+	if s.trim {
+		frame = min(max(frame, 0), s.frames)
+		off, skip, err := s.taggedPosition(frame)
+		if err != nil {
+			return err
+		}
+		dec, err := gomp3.NewDecoder(&downloadReader{d: s.dl, pos: off})
+		if err != nil {
+			return err
+		}
+		s.dec, s.pos, s.skip = dec, frame, skip
+		return nil
+	}
 	var off int64
 	if from := frame - preroll; from > 0 && s.frames > 0 {
 		size := s.dl.size
@@ -524,18 +563,20 @@ func frameSize(b []byte) int {
 
 // The spectrum of a song, measured in chunks of fftSize frames as it
 // decodes, a second ahead of what plays: the visualizers look up the
-// chunk playing.
+// chunk playing. It keeps only the chunks of the last spectrumKeep
+// decoded, in a ring, so that an audiobook of hours holds no more than
+// a song does; a seek decodes, and so measures, again from where it lands.
 
 const (
-	fftSize = 1024
-	Bands   = 24
+	fftSize      = 1024
+	Bands        = 24
+	spectrumKeep = 10 * time.Second
 )
 
 type spectrum struct {
 	mu     sync.RWMutex
 	rate   int
-	chunks [][Bands]float32
-	have   []bool
+	ring   []measured // chunk c in ring[c%len(ring)], if it's still there
 	window [fftSize]float32
 	acc    []float32 // mono samples of the chunk being filled
 	accAt  int64     // its first frame
@@ -543,9 +584,24 @@ type spectrum struct {
 	fft    []complex128
 }
 
-func newSpectrum(rate int, frames int64) *spectrum {
-	n := int(frames/fftSize) + 2
-	s := &spectrum{rate: rate, chunks: make([][Bands]float32, n), have: make([]bool, n), accAt: -1}
+// measured is the bands of a chunk, and which chunk: -1 for none yet.
+type measured struct {
+	chunk int64
+	bands [Bands]float32
+}
+
+func newSpectrum(rate int) *spectrum {
+	n := max(16, int(int64(rate)*int64(spectrumKeep/time.Second)/fftSize)+1)
+	return newSpectrumSlots(rate, n)
+}
+
+// newSpectrumSlots also serves a bounded, fully prerendered Smart Fades transition.
+// That window must retain its beginning until playback reaches it.
+func newSpectrumSlots(rate, n int) *spectrum {
+	s := &spectrum{rate: rate, ring: make([]measured, max(1, n)), accAt: -1}
+	for i := range s.ring {
+		s.ring[i].chunk = -1
+	}
 	for i := range s.window {
 		s.window[i] = float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/float64(fftSize-1)))
 	}
@@ -591,7 +647,7 @@ func (s *spectrum) feed(at int64, stereo []float32) {
 }
 
 func (s *spectrum) analyze(chunk int64) {
-	if chunk < 0 || chunk >= int64(len(s.chunks)) {
+	if chunk < 0 {
 		return
 	}
 	for i, v := range s.acc {
@@ -611,8 +667,7 @@ func (s *spectrum) analyze(chunk int64) {
 		bands[b] = float32(math.Max(0, math.Min(1, (db+60)/52)))
 	}
 	s.mu.Lock()
-	s.chunks[chunk] = bands
-	s.have[chunk] = true
+	s.ring[chunk%int64(len(s.ring))] = measured{chunk, bands}
 	s.mu.Unlock()
 }
 
@@ -621,10 +676,14 @@ func (s *spectrum) at(frame int64) ([Bands]float32, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	c := frame / fftSize
-	if c < 0 || c >= int64(len(s.chunks)) || !s.have[c] {
+	if c < 0 {
 		return [Bands]float32{}, false
 	}
-	return s.chunks[c], true
+	m := s.ring[c%int64(len(s.ring))]
+	if m.chunk != c {
+		return [Bands]float32{}, false
+	}
+	return m.bands, true
 }
 
 // fft transforms x in place; len(x) is a power of two.

@@ -4,13 +4,18 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 
+	"netease-music-mygo/internal/localmedia"
 	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/unblock"
 )
 
 type RepeatMode int
@@ -21,6 +26,13 @@ const (
 	RepeatOne
 )
 
+// QueueSource is the container a queue was played from, for listening
+// history. ID is zero when the source has no stable container ID.
+type QueueSource struct {
+	Kind string
+	ID   int64
+}
+
 // Player plays a queue of tracks. Its methods run on the main thread;
 // loading happens on goroutines, whose results post brings back there.
 type Player struct {
@@ -30,15 +42,28 @@ type Player struct {
 	// Normalize reports whether to even out the loudness of tracks, as
 	// the settings say.
 	Normalize func() bool
+	// AutoMix chooses a different handoff from each pair's measured intro/outro.
+	AutoMix func() bool
+	// PreloadMetadata warms lyrics alongside the prepared next track.
+	PreloadMetadata bool
+	Prepared        func(netease.Track)
 	// Cache keeps the songs played, if set.
 	Cache *Cache
 	// Changed, if set, hears that what plays, where it is or whether it
 	// plays changed.
 	Changed func()
+	// ArtworkChanged hears the cover for system playback controls. A nil
+	// cover clears the previous song's image before the new one arrives.
+	ArtworkChanged func([]byte)
+	// BeforeSeek runs while Position still points to the audio before the jump.
+	BeforeSeek func()
+	// Ended runs before playback is stopped, replaced, or naturally restarted.
+	Ended func()
 
 	queue   []netease.Track
 	order   []int // the queue's indices in play order: shuffled or not
 	at      int   // where in order the current track is, -1 for none
+	source  QueueSource
 	shuffle bool
 	repeat  RepeatMode
 	volume  float64
@@ -51,19 +76,32 @@ type Player struct {
 	feeding  bool // the feed is asked
 	awaiting bool // at the queue's end, for what the feed gives
 
-	track   *netease.Track
-	out     *audio.Player
-	stream  stream
-	info    *netease.Stream // what the current track streams
-	fade    fader
-	gain    float64 // the current track's normalizing gain
-	loading bool
-	playing bool // what the listener wants: false while paused
-	err     string
-	gen     int // counts loads, to drop the results of stale ones
+	track      *netease.Track
+	out        *audio.Player
+	sequence   *sequence
+	partStart  int64
+	partOffset int64
+	polling    bool
+	stream     stream
+	info       *netease.Stream // what the current track streams
+	fade       fader
+	gain       float64 // the current track's normalizing gain
+	loading    bool
+	playing    bool // what the listener wants: false while paused
+	err        string
+	gen        int // counts loads, to drop the results of stale ones
+	loadJob    *trackLoad
+	nextJob    *trackLoad // the next song, opened and decoding while this one plays
 
-	lyrics       []lyrics.Line
-	lyricsLoaded bool
+	lyrics           []lyrics.Line
+	lyricsLoaded     bool
+	metadataGen      int
+	localLibrary     []netease.Track
+	prefetchedLyrics struct {
+		id    int64
+		lines []lyrics.Line
+		ready bool
+	}
 
 	// pending holds a seek asked for while the track loads.
 	pending time.Duration
@@ -130,12 +168,19 @@ func (p *Player) announce(t *netease.Track, artwork []byte) {
 		State:    state,
 		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek,
 	})
+	if p.ArtworkChanged != nil {
+		p.ArtworkChanged(artwork)
+	}
 }
 
 func (p *Player) ended() {
 	if p.repeat == RepeatOne {
-		p.out.Seek(0)
+		if p.Ended != nil {
+			p.Ended()
+		}
+		p.out.Seek(p.audioPosition(0))
 		p.out.Play()
+		p.sync()
 		return
 	}
 	if p.at+1 >= len(p.order) && p.feed != nil {
@@ -143,6 +188,9 @@ func (p *Player) ended() {
 		return
 	}
 	if p.at+1 >= len(p.order) && p.repeat == RepeatOff {
+		if p.Ended != nil {
+			p.Ended()
+		}
 		p.playing = false
 		p.sync()
 		return
@@ -152,11 +200,36 @@ func (p *Player) ended() {
 
 // PlayQueue replaces the queue with tracks and plays the one at start.
 func (p *Player) PlayQueue(tracks []netease.Track, start int) {
+	p.PlayQueueFrom(tracks, start, QueueSource{})
+}
+
+// PlayQueueFrom is PlayQueue with the container the tracks were played from.
+func (p *Player) PlayQueueFrom(tracks []netease.Track, start int, source QueueSource) {
+	p.playQueue(tracks, max(start, 0), source)
+}
+
+// PlayShuffled starts a list on any song, rather than pinning its first song.
+func (p *Player) PlayShuffled(tracks []netease.Track) {
+	p.PlayShuffledFrom(tracks, QueueSource{})
+}
+
+// PlayShuffledFrom is PlayShuffled with the container the tracks were played from.
+func (p *Player) PlayShuffledFrom(tracks []netease.Track, source QueueSource) {
+	if len(tracks) == 0 {
+		return
+	}
+	p.shuffle = true
+	p.playQueue(tracks, -1, source)
+}
+
+// A negative start lets shuffle choose the first song as well.
+func (p *Player) playQueue(tracks []netease.Track, start int, source QueueSource) {
 	if len(tracks) == 0 {
 		return
 	}
 	p.endRadio()
-	start = min(max(start, 0), len(tracks)-1)
+	start = min(start, len(tracks)-1)
+	p.source = source
 	p.queue = append([]netease.Track(nil), tracks...)
 	p.order = make([]int, len(p.queue))
 	for i := range p.order {
@@ -179,7 +252,7 @@ func (p *Player) PlayRadio(name string, tracks []netease.Track, feed func(got fu
 	}
 	shuffle := p.shuffle
 	p.shuffle = false
-	p.PlayQueue(tracks, 0)
+	p.PlayQueueFrom(tracks, 0, QueueSource{Kind: "recommend"})
 	p.shuffle = shuffle
 	p.AttachRadio(name, feed)
 }
@@ -192,6 +265,7 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 		return
 	}
 	p.queue, p.order, p.at = []netease.Track{*p.track}, []int{0}, 0
+	p.source = QueueSource{Kind: "recommend"}
 	p.appendTracks(tracks)
 	p.AttachRadio(name, feed)
 }
@@ -200,8 +274,13 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 // as after restoring a session that played it.
 func (p *Player) AttachRadio(name string, feed func(got func([]netease.Track))) {
 	p.endRadio()
+	if p.source.Kind == "" {
+		p.source = QueueSource{Kind: "recommend"}
+	}
 	p.radio, p.feed = name, feed
 	p.refill()
+	p.prepareNext()
+	p.sync()
 }
 
 // EndRadio stops the radio playing: the song playing plays on, but the
@@ -222,11 +301,12 @@ func (p *Player) EndRadio() {
 			p.order[i] = i
 		}
 	}
+	p.prepareNext()
 	if awaiting {
 		// At its end, waiting for more: nothing plays on.
 		p.playing = false
-		p.sync()
 	}
+	p.sync()
 }
 
 func (p *Player) endRadio() {
@@ -236,6 +316,9 @@ func (p *Player) endRadio() {
 
 // Radio returns the name of the radio playing, or "".
 func (p *Player) Radio() string { return p.radio }
+
+// Source returns the container the current queue was played from.
+func (p *Player) Source() QueueSource { return p.source }
 
 // refill asks the radio for more once the queue is near its end.
 func (p *Player) refill() {
@@ -250,11 +333,12 @@ func (p *Player) refill() {
 		}
 		p.feeding = false
 		p.appendTracks(more)
+		p.prepareNext()
 		switch {
 		case !p.awaiting:
 		case p.at+1 < len(p.order):
 			p.awaiting = false
-			p.load(p.at + 1)
+			p.loadSkipping(p.at+1, 0, p.playing, 0)
 		default:
 			// The radio has nothing more: it stops at its end.
 			p.awaiting, p.playing = false, false
@@ -268,6 +352,9 @@ func (p *Player) refill() {
 func (p *Player) awaitFeed() {
 	p.awaiting = true
 	p.refill()
+	if p.awaiting {
+		p.sync()
+	}
 }
 
 // appendTracks adds tracks to the end of the queue, but those in it.
@@ -285,7 +372,7 @@ func (p *Player) appendTracks(tracks []netease.Track) {
 	}
 }
 
-// shuffleOrder shuffles the order, with first first.
+// shuffleOrder shuffles the order, pinning first only when it is nonnegative.
 func (p *Player) shuffleOrder(first int) {
 	rand.Shuffle(len(p.order), func(i, j int) { p.order[i], p.order[j] = p.order[j], p.order[i] })
 	for i, v := range p.order {
@@ -310,9 +397,15 @@ func (p *Player) ToggleShuffle() {
 		}
 		p.at = cur
 	}
+	p.prepareNext()
+	p.sync()
 }
 
-func (p *Player) CycleRepeat() { p.repeat = (p.repeat + 1) % 3 }
+func (p *Player) CycleRepeat() {
+	p.repeat = (p.repeat + 1) % 3
+	p.prepareNext()
+	p.sync()
+}
 
 // Current returns the track playing or loading, or nil.
 func (p *Player) Current() *netease.Track { return p.track }
@@ -387,6 +480,7 @@ func (p *Player) Next() {
 	if at >= len(p.order) {
 		if p.feed != nil {
 			p.stop()
+			p.playing = true
 			p.awaitFeed()
 			return
 		}
@@ -421,6 +515,14 @@ func (p *Player) Jump(i int) {
 
 // TogglePlay pauses, fading out, or plays, fading in.
 func (p *Player) TogglePlay() {
+	if p.awaiting {
+		p.playing = !p.playing
+		p.sync()
+		return
+	}
+	if !p.playing && p.sequence != nil {
+		p.pollAudio(p.sequence)
+	}
 	if p.out == nil {
 		switch {
 		case p.loading:
@@ -448,12 +550,26 @@ func (p *Player) TogglePlay() {
 	}
 	p.playing = true
 	if !p.seeking && !out.Playing() {
-		if out.Position() >= out.Duration()-time.Second {
-			out.Seek(0)
+		if p.Position() >= p.Duration()-time.Second {
+			out.Seek(p.audioPosition(0))
 		}
 		out.Play()
 	}
 	p.fade.fade(1, fadeIn, nil)
+	if p.sequence != nil {
+		p.pollAudio(p.sequence)
+	}
+	p.sync()
+}
+
+// Interrupt pauses for the system without the user-facing fade. Muting
+// first also prevents an in-flight seek from restarting the paused output.
+func (p *Player) Interrupt() {
+	p.playing = false
+	if p.out != nil {
+		p.fade.attach(p.out, 0)
+		p.out.Pause()
+	}
 	p.sync()
 }
 
@@ -468,13 +584,21 @@ const seekGap = 30 * time.Millisecond
 func (p *Player) Seek(t time.Duration) {
 	if p.out == nil {
 		p.pending = t
+		if p.track != nil {
+			p.sync()
+		}
 		return
 	}
+	if p.BeforeSeek != nil {
+		p.BeforeSeek()
+	}
 	out := p.out
+	absolute := p.audioPosition(t)
 	// Paused, it jumps at once; but a seek on its way paused it only for
 	// the jump, and this one takes its place, playing on from there.
 	if !out.Playing() && !p.seeking {
-		out.Seek(t)
+		p.prepareSongSeek(absolute, t)
+		out.Seek(absolute)
 		p.sync()
 		return
 	}
@@ -488,9 +612,13 @@ func (p *Player) Seek(t time.Duration) {
 				return
 			}
 			p.seeking = false
-			out.Seek(t)
+			p.prepareSongSeek(absolute, t)
+			out.Seek(absolute)
 			if p.playing || !p.fade.silent() {
 				out.Play()
+			}
+			if p.sequence != nil {
+				p.pollAudio(p.sequence)
 			}
 			p.sync()
 		})
@@ -507,10 +635,13 @@ func (p *Player) SetVolume(v float64) {
 // hears in powers, and the track's gain, if normalizing.
 func (p *Player) applyGain() {
 	g := p.volume * p.volume
-	if p.Normalize != nil && p.Normalize() {
+	if p.sequence == nil && p.Normalize != nil && p.Normalize() {
 		g *= p.gain
 	}
 	p.fade.setGain(g)
+	if p.sequence != nil {
+		p.sequence.setNormalize(p.Normalize != nil && p.Normalize())
+	}
 }
 
 // normPreamp lifts normalized tracks, which NetEase brings to the quiet
@@ -537,7 +668,11 @@ func (p *Player) Position() time.Duration {
 	case p.seeking:
 		return p.seekTo
 	}
-	return p.out.Position()
+	if p.sequence != nil {
+		frame := int64(math.Round(p.out.Position().Seconds() * outputRate))
+		return time.Duration(float64(p.sequence.songPosition(p.partStart, frame)) * float64(time.Second) / outputRate)
+	}
+	return max(0, p.out.Position()-p.audioPosition(0))
 }
 
 func (p *Player) Duration() time.Duration {
@@ -552,12 +687,34 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 	if p.stream == nil || p.out == nil || !p.playing {
 		return [Bands]float32{}, false
 	}
+	if p.sequence != nil {
+		if levels, ok := p.sequence.smartLevels(p.partStart, int64(math.Round(p.out.Position().Seconds()*outputRate))); ok {
+			return levels, true
+		}
+	}
 	_, spec := p.stream.source()
 	frame := int64(p.Position().Seconds() * float64(p.stream.SampleRate()))
 	return spec.at(frame)
 }
 
 func (p *Player) stop() {
+	if p.track != nil && p.Ended != nil {
+		p.Ended()
+	}
+	if p.sequence != nil {
+		if p.nextJob != nil && p.nextJob.pcm != nil && p.sequence.started(p.nextJob.pcm) {
+			p.nextJob.close()
+			p.nextJob = nil
+		}
+		p.sequence.Close()
+		p.sequence = nil
+	}
+	p.partStart, p.polling = 0, false
+	p.partOffset = 0
+	if p.loadJob != nil {
+		p.loadJob.close()
+		p.loadJob = nil
+	}
 	if out := p.out; out != nil {
 		// Paused first, it fades out over a few milliseconds, rather than
 		// stopping with a click.
@@ -577,6 +734,7 @@ func (p *Player) load(at int) {
 // loadSkipping loads the track at order[at], to play or not, from from,
 // skipping those that cannot play: skipped of them so far.
 func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
+	tracePlayback("select", p.queue[p.order[at]].ID, nil)
 	p.stop()
 	p.gen++
 	gen := p.gen
@@ -590,103 +748,205 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	p.announce(&t, nil)
 	p.refill()
 
+	p.loadMetadata(t, gen)
+	p.loadAudio(t, at, skipped)
+}
+
+var fetchArtwork = netease.Fetch
+var fetchLyrics = netease.Lyrics
+
+func (p *Player) loadMetadata(t netease.Track, gen int) {
+	p.metadataGen++
+	metadataGen := p.metadataGen
+	if t.LocalPath == "" {
+		t = localmedia.WithLocalMetadata(t, p.localLibrary)
+		if p.track != nil && p.track.ID == t.ID {
+			*p.track = t
+		}
+	}
+	if t.LocalPath != "" {
+		for _, queued := range p.queue {
+			if queued.LocalPath == t.LocalPath {
+				t.LocalLyricsPath, t.LocalLyrics = queued.LocalLyricsPath, queued.LocalLyrics
+				break
+			}
+		}
+		if p.track != nil && p.track.LocalPath == t.LocalPath {
+			p.track.LocalLyricsPath, p.track.LocalLyrics = t.LocalLyricsPath, t.LocalLyrics
+		}
+	}
+	artwork, lyricsFor := fetchArtwork, fetchLyrics
 	go func() {
-		cover, err := netease.Fetch(netease.Sized(t.Album.PicURL, 600))
+		if t.Album.PicURL == "" {
+			return
+		}
+		cover, err := artwork(netease.Sized(t.Album.PicURL, 600))
 		if err == nil {
 			p.post(func() {
-				if gen == p.gen {
+				if gen == p.gen && metadataGen == p.metadataGen {
 					p.announce(&t, cover)
 				}
 			})
 		}
 	}()
 
+	if t.LocalPath == "" && t.LocalLyricsPath == "" && t.LocalLyrics == "" && p.prefetchedLyrics.id == t.ID && p.prefetchedLyrics.ready {
+		p.lyrics, p.lyricsLoaded = p.prefetchedLyrics.lines, true
+		p.prefetchedLyrics.ready = false
+		p.publishMixLyrics(t.ID, p.lyrics)
+		return
+	}
 	go func() {
-		lrc, trans, yrc, err := netease.Lyrics(t.ID)
+		lrc, trans, yrc := t.LocalLyrics, "", ""
+		var err error
+		if t.LocalPath == "" && t.LocalLyricsPath == "" && t.LocalLyrics == "" {
+			lrc, trans, yrc, err = lyricsFor(t.ID)
+		} else if t.LocalLyricsPath != "" {
+			if text, readErr := localmedia.ReadLyrics(t.LocalLyricsPath); readErr == nil {
+				lrc = text
+			}
+		} else if t.LocalPath != "" {
+			if text, readErr := localmedia.SidecarLyrics(t.LocalPath); readErr == nil {
+				lrc = text
+			}
+		}
 		var lines []lyrics.Line
 		if err == nil {
 			lines = lyrics.Build(lrc, trans, yrc)
 		}
 		p.post(func() {
-			if gen == p.gen {
+			if gen == p.gen && metadataGen == p.metadataGen {
+				if (t.LocalPath != "" || t.LocalLyricsPath != "" || t.LocalLyrics != "") && p.track != nil {
+					if p.track.LocalLyricsPath != t.LocalLyricsPath || p.track.LocalLyrics != t.LocalLyrics {
+						return
+					}
+					p.track.LocalLyrics = lrc
+				}
 				p.lyrics = lines
 				p.lyricsLoaded = true
+				p.publishMixLyrics(t.ID, lines)
 			}
-		})
-	}()
-	go func() {
-		level := "exhigh"
-		if p.Quality != nil {
-			level = p.Quality()
-		}
-		info, s, err := p.open(t, level)
-		p.post(func() {
-			if gen != p.gen {
-				if s != nil {
-					s.Close()
-				}
-				return
-			}
-			p.loading = false
-			if err != nil {
-				p.err = err.Error()
-				switch {
-				case err != netease.ErrUnavailable:
-				case t.ProgramID != 0:
-					p.err = "这期节目需要购买才能收听"
-				default:
-					p.err = "这首歌需要 VIP 才能播放"
-				}
-				// Skip what cannot play, unless nothing in the queue can.
-				if skipped+1 < len(p.order) {
-					next := at + 1
-					if next >= len(p.order) {
-						next = 0
-					}
-					p.loadSkipping(next, skipped+1, p.playing, 0)
-				} else {
-					p.playing = false
-					p.sync()
-				}
-				return
-			}
-			p.stream, p.info = s, info
-			p.gain = normGain(info)
-			p.out = audio.NewPlayer(s)
-			// From its middle, as a session picked up again, it fades in.
-			level := 1.0
-			if p.pending > 0 {
-				level = 0
-			}
-			p.fade.attach(p.out, level)
-			p.applyGain()
-			p.out.OnEnd(func() {
-				p.post(func() {
-					if gen == p.gen {
-						p.ended()
-					}
-				})
-			})
-			if p.pending > 0 {
-				p.out.Seek(p.pending)
-				p.pending = 0
-			}
-			if p.playing {
-				p.out.Play()
-				p.fade.fade(1, fadeIn, nil)
-			}
-			p.sync()
 		})
 	}()
 }
 
+// loadAudio takes the prepared next song, even if it is still loading.
+func (p *Player) loadAudio(t netease.Track, at, skipped int) {
+	job, prepared := p.takeNext(t, p.quality())
+	p.loadJob = job
+	job.use(func() {
+		tracePlayback("opened", t.ID, job.err)
+		p.loadJob = nil
+		if job.err != nil && prepared {
+			// A background attempt may have failed long before selection, or
+			// while being promoted. Give this song one foreground attempt.
+			job.close()
+			p.loadAudio(t, at, skipped)
+			return
+		}
+		p.loading = false
+		if job.err != nil {
+			p.err = job.err.Error()
+			if errors.Is(job.err, netease.ErrUnavailable) {
+				if t.ProgramID != 0 {
+					p.err = "暂时无法获取这期节目的完整音源"
+				} else {
+					p.err = "暂时无法获取这首歌的完整音源"
+				}
+			}
+			// A temporary network or decoder failure must not consume the
+			// queue. Only a confirmed missing source may advance automatically.
+			if errors.Is(job.err, netease.ErrUnavailable) && skipped+1 < len(p.order) {
+				next := p.at + 1
+				if next >= len(p.order) {
+					next = 0
+				}
+				p.loadSkipping(next, skipped+1, p.playing, 0)
+			} else {
+				p.playing = false
+				p.sync()
+			}
+			return
+		}
+		p.stream, p.info = job.stream, job.info
+		var seq *sequence
+		seq = newSequence(job.pcm, func() {
+			p.post(func() {
+				if p.sequence == seq {
+					p.pollAudio(seq)
+				}
+			})
+		})
+		p.sequence = seq
+		if p.lyricsLoaded {
+			job.pcm.vocals.Store(mixHintsFromLyrics(p.lyrics))
+		}
+		p.ApplyTransitions()
+		seq.setNormalize(p.Normalize != nil && p.Normalize())
+		p.out = audio.NewPlayer(seq)
+		job.close()
+		p.gain = normGain(job.info)
+		// From its middle, as a session picked up again, it fades in.
+		level := 1.0
+		if p.pending > 0 {
+			level = 0
+		}
+		p.fade.attach(p.out, level)
+		p.applyGain()
+		p.out.OnEnd(func() {
+			p.post(func() {
+				if p.sequence == seq {
+					p.pollAudio(seq)
+				}
+			})
+		})
+		if p.pending > 0 {
+			p.out.Seek(p.audioPosition(p.pending))
+			p.pending = 0
+		}
+		if p.playing {
+			p.out.Play()
+			p.fade.fade(1, fadeIn, nil)
+		}
+		p.sync()
+		p.prepareNext()
+	})
+}
+
+var resolveSong = netease.SongURL
+var resolveAlternative = unblock.Song
+
 // open opens track t's audio at level: kept in the cache, or else
 // streamed into it, and kept once it has all come in.
 func (p *Player) open(t netease.Track, level string) (*netease.Stream, stream, error) {
+	if t.LocalPath != "" {
+		file, err := os.Open(t.LocalPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		stat, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return nil, nil, err
+		}
+		download := opened(file, stat.Size())
+		decoded, err := openStream(download, t.Duration)
+		if err != nil {
+			download.Close()
+			return nil, nil, err
+		}
+		kind, quality := "mp3", "standard"
+		if strings.EqualFold(filepath.Ext(t.LocalPath), ".flac") {
+			kind, quality = "flac", "lossless"
+		} else if strings.EqualFold(filepath.Ext(t.LocalPath), ".ogg") {
+			kind = "ogg"
+		}
+		return &netease.Stream{Size: stat.Size(), Type: kind, Level: quality}, decoded, nil
+	}
 	dl, info, ok := p.Cache.lookup(t.ID, level)
 	if !ok {
 		var err error
-		info, err = netease.SongURL(t.ID, level)
+		info, err = resolveTrack(t, level)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -709,6 +969,7 @@ type Session struct {
 	Repeat   RepeatMode      `json:"repeat"`
 	Position int64           `json:"position"` // milliseconds
 	Radio    string          `json:"radio,omitempty"`
+	Source   QueueSource     `json:"source,omitempty"`
 }
 
 // Session returns where playback is, or false with nothing queued.
@@ -724,6 +985,7 @@ func (p *Player) Session() (Session, bool) {
 		Repeat:   p.repeat,
 		Position: p.Position().Milliseconds(),
 		Radio:    p.radio,
+		Source:   p.source,
 	}, true
 }
 
@@ -742,6 +1004,7 @@ func (p *Player) Restore(s Session) {
 		seen[i] = true
 	}
 	p.queue, p.order = s.Queue, s.Order
+	p.source = s.Source
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond)
 }

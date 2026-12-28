@@ -36,14 +36,36 @@ func radioLabel(name string) string {
 	return "私人 FM"
 }
 
-func playable(tracks []netease.Track) []netease.Track {
-	var out []netease.Track
-	for _, t := range tracks {
-		if t.Playable() {
-			out = append(out, t)
-		}
+var (
+	fetchHeartMode  = netease.HeartMode
+	fetchPersonalFM = netease.PersonalFM
+)
+
+// A request owns its results, even if the same radio is started again.
+type radioStart struct {
+	name   string
+	before *netease.Track
+}
+
+func (a *app) startingRadio() string {
+	if a.radioStarting != nil {
+		return a.radioStarting.name
 	}
-	return out
+	return ""
+}
+
+func (a *app) beginRadioStart(name string) *radioStart {
+	start := &radioStart{name: name, before: a.pl.Current()}
+	a.radioStarting = start
+	return start
+}
+
+func (a *app) finishRadioStart(start *radioStart) bool {
+	if a.radioStarting != start {
+		return false
+	}
+	a.radioStarting = nil
+	return a.pl.Current() == start.before
 }
 
 // likedPlaylist returns the ID of the listener's liked songs, or 0.
@@ -65,7 +87,8 @@ func (a *app) radioFeed(name string) func(got func([]netease.Track)) {
 		switch {
 		case strings.HasPrefix(name, "fm:"):
 			mode := strings.TrimPrefix(name, "fm:")
-			fetch = func() ([]netease.Track, error) { return netease.PersonalFM(mode) }
+			personal := fetchPersonalFM
+			fetch = func() ([]netease.Track, error) { return personal(mode) }
 		case name == heartRadio:
 			// More like the last song queued, from the song it began with.
 			q, pid := a.pl.Queue(), a.likedPlaylist()
@@ -74,21 +97,22 @@ func (a *app) radioFeed(name string) func(got func([]netease.Track)) {
 				return
 			}
 			start, last := q[0].ID, q[len(q)-1].ID
-			fetch = func() ([]netease.Track, error) { return netease.HeartMode(last, start, pid) }
+			heart := fetchHeartMode
+			fetch = func() ([]netease.Track, error) { return heart(last, start, pid) }
 		default:
 			got(nil)
 			return
 		}
 		go func() {
-			// The FM gives a song or three at a time, some of them VIP
-			// songs the listener may not play: ask again for those.
+			// Retry empty batches, and let the player try alternative
+			// streams for songs NetEase marks unavailable.
 			var tracks []netease.Track
 			for tries := 0; tries < 3 && len(tracks) == 0; tries++ {
 				more, err := fetch()
 				if err != nil {
 					break
 				}
-				tracks = playable(more)
+				tracks = more
 			}
 			a.post(func() { got(tracks) })
 		}()
@@ -99,28 +123,31 @@ func (a *app) radioFeed(name string) func(got func([]netease.Track)) {
 func (a *app) playFM() {
 	name := fmRadio(fmModes[a.fmMode].mode)
 	if a.pl.Radio() == name {
+		a.radioStarting = nil
 		if !a.pl.Playing() {
 			a.pl.TogglePlay()
 		}
 		return
 	}
-	a.radioStarting = name
+	start := a.beginRadioStart(name)
 	feed := a.radioFeed(name)
-	feed(func(tracks []netease.Track) {
-		if a.radioStarting != name {
-			return
-		}
-		a.radioStarting = ""
-		if len(tracks) == 0 {
-			a.toast = "私人 FM 暂时无法播放，请稍后再试"
-			return
-		}
-		a.pl.PlayRadio(name, tracks, feed)
-	})
+	feed(func(tracks []netease.Track) { a.fmStarted(start, tracks, feed) })
+}
+
+func (a *app) fmStarted(start *radioStart, tracks []netease.Track, feed func(func([]netease.Track))) {
+	if !a.finishRadioStart(start) {
+		return
+	}
+	if len(tracks) == 0 {
+		a.toast = "私人 FM 暂时无法播放，请稍后再试"
+		return
+	}
+	a.pl.PlayRadio(start.name, tracks, feed)
 }
 
 // exitRadio stops the radio playing, but not the song it plays.
 func (a *app) exitRadio() {
+	a.radioStarting = nil
 	name := a.pl.Radio()
 	if name == "" {
 		return
@@ -158,43 +185,60 @@ func (a *app) startHeartMode() {
 		return
 	}
 	if a.pl.Radio() == heartRadio {
-		a.nowPlaying = true
+		if a.phone {
+			a.openPhonePlayer()
+		} else {
+			a.nowPlaying = true
+		}
+		return
+	}
+	if a.startingRadio() == heartRadio {
+		a.radioStarting = nil
 		return
 	}
 	var seed *netease.Track
 	fromPlaying := false
-	if cur := a.pl.Current(); cur != nil && a.liked[cur.ID] {
+	if cur := a.pl.Current(); cur != nil && cur.LocalPath == "" && a.liked[cur.ID] {
 		s := *cur
 		seed, fromPlaying = &s, true
 	}
 	liked := a.playlists[pid]
-	a.radioStarting = heartRadio
-	go func() {
-		if seed == nil {
-			if liked == nil {
-				liked, _ = netease.PlaylistDetail(pid)
+	if seed == nil && liked != nil {
+		var cloud []netease.Track
+		for _, tr := range liked.Tracks {
+			if tr.LocalPath == "" {
+				cloud = append(cloud, tr)
 			}
-			if liked != nil {
-				if ok := playable(liked.Tracks); len(ok) > 0 {
-					seed = &ok[rand.IntN(len(ok))]
-				}
+		}
+		if len(cloud) > 0 {
+			track := cloud[rand.IntN(len(cloud))]
+			seed = &track
+		}
+	}
+	needLiked := liked == nil
+	start := a.beginRadioStart(heartRadio)
+	fetch := fetchHeartMode
+	go func() {
+		if seed == nil && needLiked {
+			liked, _ := netease.PlaylistDetail(pid)
+			if liked != nil && len(liked.Tracks) > 0 {
+				track := liked.Tracks[rand.IntN(len(liked.Tracks))]
+				seed = &track
 			}
 		}
 		var more []netease.Track
 		var err error
 		if seed != nil {
-			more, err = netease.HeartMode(seed.ID, seed.ID, pid)
+			more, err = fetch(seed.ID, seed.ID, pid)
 		}
 		a.post(func() {
-			if a.radioStarting != heartRadio {
+			if !a.finishRadioStart(start) {
 				return
 			}
-			a.radioStarting = ""
 			if seed == nil || err != nil {
 				a.toast = "心动模式暂时无法开启，请稍后再试"
 				return
 			}
-			more = playable(more)
 			if fromPlaying && a.pl.Current() != nil && a.pl.Current().ID == seed.ID {
 				a.pl.RadioFrom(heartRadio, more, a.radioFeed(heartRadio))
 				return
@@ -209,16 +253,22 @@ func (a *app) startHeartMode() {
 func (a *app) fmPage(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("fm")).TrackScroll(&a.pageScroll).Grow(1).Padding(top+pageGap, pagePad, bottom+48, pagePad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+	ui.Scroll(c.Key("fm")).TrackScroll(a.ps()).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 		a.startMark(c)
 		defer a.endMark(c)
 		// The mode the FM plays in, if it plays.
-		for i, m := range fmModes {
-			if a.pl.Radio() == fmRadio(m.mode) {
-				a.fmMode = i
+		if !strings.HasPrefix(a.startingRadio(), "fm:") {
+			for i, m := range fmModes {
+				if a.pl.Radio() == fmRadio(m.mode) {
+					a.fmMode = i
+				}
 			}
 		}
-		ui.Row(c).AlignItems(ui.End).Children(func() {
+		header := ui.Row(c).AlignItems(ui.End)
+		if a.phone {
+			header.Column().AlignItems(ui.Start)
+		}
+		header.Children(func() {
 			ui.Box(c).Grow(1).Children(func() { a.heading(c, "私人 FM", "无尽推荐") })
 			mode := a.fmMode
 			ui.Box(c).Margin(0, 0, 22, 0).Children(func() {
@@ -226,10 +276,10 @@ func (a *app) fmPage(c *ui.Context) {
 				for i, m := range fmModes {
 					labels[i] = m.label
 				}
-				if segmented(c.Key("fm-mode"), &mode, labels...) {
+				if a.phone && a.phoneTabs(c, &mode, labels...) || !a.phone && segmented(c.Key("fm-mode"), &mode, labels...) {
 					a.fmMode = mode
 					// Playing the FM, it changes to the mode at once.
-					if strings.HasPrefix(a.pl.Radio(), "fm:") {
+					if strings.HasPrefix(a.pl.Radio(), "fm:") || strings.HasPrefix(a.startingRadio(), "fm:") {
 						a.playFM()
 					}
 				}
@@ -245,6 +295,7 @@ func (a *app) fmPage(c *ui.Context) {
 func (a *app) fmCard(c *ui.Context) {
 	pl := a.pl
 	onFM := strings.HasPrefix(pl.Radio(), "fm:")
+	tuning := strings.HasPrefix(a.startingRadio(), "fm:")
 	var tr *netease.Track
 	if onFM {
 		tr = pl.Current()
@@ -255,6 +306,9 @@ func (a *app) fmCard(c *ui.Context) {
 	}
 	card := ui.Box(c.Key("fm-card")).Height(320).Radius(24).Background(ui.Hex("#232328")).TextColor(white).
 		Shadow(0, 18, 44, -16, a.pal.cardShade)
+	if a.phone {
+		a.phoneCardFrame(card, route{page: pageFM})
+	}
 	in := artIn(card, backdrop(art))
 	card.Children(func() {
 		if in < 1 {
@@ -267,15 +321,31 @@ func (a *app) fmCard(c *ui.Context) {
 				{Color: ui.RGBA(0, 0, 0, 0.35), At: 0},
 				{Color: ui.RGBA(0, 0, 0, 0.1), At: 1},
 			}})
-		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(36, 40).Gap(40).AlignItems(ui.Center).Children(func() {
-			a.fmCovers(c, tr)
+		body := ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(36, 40).Gap(40).AlignItems(ui.Center)
+		if a.phone {
+			body.Padding(20, 24)
+		}
+		body.Children(func() {
+			if !a.phone {
+				a.fmCovers(c, tr)
+			}
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
 				label := "私人 FM · " + fmModes[a.fmMode].label
 				if onFM {
 					label = radioLabel(pl.Radio())
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconRadio).Size(14, 14).TextColor(white.Alpha(0.75))
+					if a.phone {
+						bars := ui.Row(c.Key("fm-detail-bars")).Gap(2).Height(14).AlignItems(ui.End)
+						a.phoneFMBars(bars)
+						bars.Children(func() {
+							for _, h := range []float32{6, 13, 9, 14} {
+								ui.Box(c).Size(2.2, h).Radius(1.1).Background(white.Alpha(0.82))
+							}
+						})
+					} else {
+						ui.Icon(c, iconRadio).Size(14, 14).TextColor(white.Alpha(0.75))
+					}
 					ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(white.Alpha(0.75))
 				})
 				if tr == nil {
@@ -283,11 +353,19 @@ func (a *app) fmCard(c *ui.Context) {
 					ui.Text(c, "根据你的口味，一首接一首，不停推荐").FontSize(13.5).TextColor(white.Alpha(0.75))
 					ui.Row(c).Margin(18, 0, 0, 0).Children(func() {
 						label := "开始收听"
-						if a.radioStarting != "" && strings.HasPrefix(a.radioStarting, "fm:") {
-							label = "正在调频…"
+						if tuning {
+							label = "取消调频"
 						}
-						if pillButton(c.Key("start"), iconPlay, label, white, ui.Hex("#1d1d1f")).Clicked() {
-							a.playFM()
+						button := pillButton(c.Key("start"), iconPlay, label, white, ui.Hex("#1d1d1f"))
+						if a.phone {
+							button.MinHeight(44)
+						}
+						if button.Clicked() {
+							if tuning {
+								a.radioStarting = nil
+							} else {
+								a.playFM()
+							}
 						}
 					})
 					return
@@ -369,7 +447,11 @@ func (a *app) fmCovers(c *ui.Context, tr *netease.Track) {
 // heartCard starts heart mode: songs like those the listener likes.
 func (a *app) heartCard(c *ui.Context, p palette) {
 	on := a.pl.Radio() == heartRadio
-	ui.Row(c).Padding(22, 26).Gap(20).Radius(18).AlignItems(ui.Center).Background(p.hover).Children(func() {
+	card := ui.Row(c).Padding(22, 26).Gap(20).Radius(18).AlignItems(ui.Center).Background(p.hover)
+	if a.phone {
+		card.Column().AlignItems(ui.Start)
+	}
+	card.Children(func() {
 		ui.Box(c).Size(56, 56).Radius(16).Center().Shrink(0).
 			LinearGradient(ui.LinearGradient{Angle: 135, Oklab: true, From: ui.Oklch(0.72, 0.17, 10), To: ui.Oklch(0.58, 0.22, 350)}).
 			TextColor(white).Children(func() { ui.Icon(c, iconHeartFill).Size(26, 26) })
@@ -388,8 +470,8 @@ func (a *app) heartCard(c *ui.Context, p palette) {
 			label = "登录后开启"
 		case on:
 			label = "正在播放"
-		case a.radioStarting == heartRadio:
-			label = "正在开启…"
+		case a.startingRadio() == heartRadio:
+			label = "取消开启心动模式"
 		}
 		if pillButton(c.Key("heart"), iconHeartFill, label, p.accent, p.onAccent).Clicked() {
 			a.startHeartMode()

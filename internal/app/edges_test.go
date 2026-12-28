@@ -84,3 +84,34 @@ func TestAccountMenuKeepsPlayerEdge(t *testing.T) {
 		}
 	}
 }
+
+// The feed's virtual list marks where its content ends: a long feed
+// frosts the player's edge, and the edge rests at the feed's end. Rows
+// out of view are not built, so the feed assumed no content under the
+// player and its posts showed through it.
+func TestFeedScrollEdgesFollowContent(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
+	a.route = route{page: pageFeed}
+	a.feedPage.loaded = true
+	for i := range 40 {
+		a.feedEvents = append(a.feedEvents, netease.Event{ID: int64(i + 1), Time: 1e12, User: netease.User{UserID: 2, Nickname: "朋友"}})
+	}
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	tt.Frame()
+	if !a.underBottom {
+		t.Error("no bottom edge over a long feed")
+	}
+	tt.Scroll(800, 400, 0, 100000)
+	tt.Advance(time.Second)
+	tt.Frame()
+	tt.Frame()
+	if a.underBottom {
+		t.Error("bottom edge shows at the end of the feed")
+	}
+	if !a.underTop {
+		t.Error("no top edge after scrolling the feed")
+	}
+}

@@ -12,13 +12,58 @@ import (
 
 const sidebarWidth = 232
 
+// shortcutCallbacks caches bound shortcut method values once per app so
+// view/shortcuts never allocate closures on every frame.
+type shortcutCallbacks struct {
+	ready           bool
+	togglePlay      func()
+	toggleWallpaper func()
+	chooseLocal     func()
+	prev            func()
+	next            func()
+	back            func()
+	forward         func()
+	leaveWallpaper  func()
+	closeNP         func()
+	choosePane      [paneWall + 1]func()
+}
+
+func (a *app) ensureShortcutFns() *shortcutCallbacks {
+	s := &a.shortcutFns
+	if !s.ready {
+		s.ready = true
+		s.togglePlay = a.pl.TogglePlay
+		s.toggleWallpaper = a.toggleWallpaper
+		s.chooseLocal = a.chooseLocalAudio
+		s.prev = a.pl.Prev
+		s.next = a.pl.Next
+		s.back = a.back
+		s.forward = a.goForward
+		s.leaveWallpaper = a.leaveWallpaper
+		s.closeNP = a.startPhoneClose
+		for p := range s.choosePane {
+			pane := p
+			s.choosePane[p] = func() { a.choosePane(pane) }
+		}
+	}
+	return s
+}
+
 func (a *app) view(c *ui.Context) {
 	t := *c.Theme()
 	a.pal = paletteFor(&t)
+	if a.phone && a.pal.dark {
+		a.pal.bg = ui.Hex("#222228")
+		a.pal.sidebar = ui.Hex("#2b2b31")
+	}
 	p := a.pal
 	t.Accent, t.AccentText = p.accent, p.onAccent
 	t.Selection = p.accent.Alpha(0.3)
 	c.SetTheme(&t)
+	if a.phone {
+		a.phoneView(c)
+		return
+	}
 
 	a.shortcuts(c)
 
@@ -26,21 +71,25 @@ func (a *app) view(c *ui.Context) {
 		c.Root().Background(ui.Transparent)
 	}
 	root := ui.Box(c).Fill()
-	if !c.Focused(a.searchBox) {
+	if !c.Focused(a.searchBox) && !c.Focused(a.playlistSearchBox) && !c.Focused(a.lyricBlurSwitch) && !c.Focused(a.coverTransitionSwitch) && !c.Focused(a.msgBox) {
 		// Space plays and pauses wherever the focus is, as in Music. On
 		// the container around everything, it comes before a button the
 		// pointer focused, which would take Space as a click; on the
 		// window, it would come after.
-		root.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
-		// And where nothing has the focus, as once Now Playing covers the
-		// button that had it.
-		c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
+		play := a.shortcutConfig().Local[0]
+		if play.Key != ui.KeyUnknown {
+			toggle := a.ensureShortcutFns().togglePlay
+			root.OnShortcut(play.Mods, play.Key, toggle)
+			// And where nothing has the focus, as once Now Playing covers the
+			// button that had it.
+			c.OnShortcut(play.Mods, play.Key, toggle)
+		}
 	}
 	npOpen, npSettled := a.npState(c)
 	root.Children(func() {
 		page := ui.Row(c).Fill().AlignItems(ui.Stretch)
 		page.Children(func() {
-			if npOpen && npSettled {
+			if npOpen && npSettled && !a.wallpaper.active {
 				// Covered by Now Playing: not built, which would cost each
 				// of its frames as much again as the stage itself. Where
 				// it is scrolled is the app's (pageScroll, navScroll,
@@ -64,33 +113,56 @@ func (a *app) view(c *ui.Context) {
 		})
 		a.nowPlayingLayer(c, npOpen, npSettled)
 	})
-	a.loginDialog(c)
-	a.playlistNameDialog(c)
-	a.deletePlaylistDialog(c)
-	if a.toast != "" {
-		c.Toast(a.toast)
-		a.toast = ""
+	if !a.wallpaper.active && !a.wallpaper.closing {
+		a.loginDialog(c)
+		a.playlistNameDialog(c)
+		a.deletePlaylistDialog(c)
+		if a.toast != "" {
+			c.Toast(a.toast)
+			a.toast = ""
+		}
 	}
 	a.syncWindows()
+	a.ensureWallpaperTimer()
 }
 
 func (a *app) shortcuts(c *ui.Context) {
+	fns := a.ensureShortcutFns()
+	c.OnShortcut(ui.Cmd, ui.KeyT, fns.toggleWallpaper)
+	c.OnShortcut(ui.Cmd, ui.KeyO, fns.chooseLocal)
+	local := a.shortcutConfig().Local
+	if local[1].Key != ui.KeyUnknown {
+		c.OnShortcut(local[1].Mods, local[1].Key, fns.prev)
+	}
+	if local[2].Key != ui.KeyUnknown {
+		c.OnShortcut(local[2].Mods, local[2].Key, fns.next)
+	}
 	// The side buttons of a mouse, the keys of keyboards that have them
 	// and swipes between pages, and the keys of Music.
-	c.OnShortcut(0, ui.KeyBack, a.back)
-	c.OnShortcut(0, ui.KeyForward, a.goForward)
-	c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, a.back)
-	c.OnShortcut(ui.Cmd, ui.KeyBracketRight, a.goForward)
+	c.OnShortcut(0, ui.KeyBack, fns.back)
+	c.OnShortcut(0, ui.KeyForward, fns.forward)
+	c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, fns.back)
+	c.OnShortcut(ui.Cmd, ui.KeyBracketRight, fns.forward)
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
+		a.leaveWallpaper()
 		a.nowPlaying = false
-		a.searchBox.Focus(c)
+		if a.route.page == pagePlaylist {
+			// The search is in the header, which a scrolled list has not
+			// built: it waits there for the header to come back.
+			a.trackList.ScrollTo(0, ui.Start)
+			a.playlistSearchBox.Focus(c)
+		} else {
+			a.searchBox.Focus(c)
+		}
 	})
-	if a.nowPlaying {
-		c.OnShortcut(0, ui.KeyEscape, func() { a.nowPlaying = false })
+	if a.wallpaper.active {
+		c.OnShortcut(0, ui.KeyEscape, fns.leaveWallpaper)
+	} else if a.nowPlaying {
+		c.OnShortcut(0, ui.KeyEscape, fns.closeNP)
 		// ⌘ and a number choose Now Playing's tab of that place.
 		if a.pl.Current() != nil {
 			for i, t := range a.npTabs() {
-				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { a.choosePane(t.pane) })
+				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), fns.choosePane[t.pane])
 			}
 		}
 	}
@@ -99,17 +171,64 @@ func (a *app) shortcuts(c *ui.Context) {
 // go opens a page, remembering the one before for the back button, and
 // closes Now Playing over it, though it is the page open.
 func (a *app) open(r route) {
-	a.nowPlaying = false
+	a.leaveWallpaper()
+	a.closePhonePlayerForNav()
 	if r == a.route {
+		if r.page == pagePlaylist && r.id == a.likedPlaylist() {
+			a.refreshLikedSongs()
+		} else if r.page == pageMessages && r.id == 0 {
+			a.refreshMessages()
+		}
 		return
 	}
 	a.history, a.forward = append(a.history, a.route), nil
+	if a.phone {
+		a.phoneNavDir = 1
+		a.dropPhoneScrolls(len(a.history))
+	}
 	a.show(r)
 }
 
 // show shows the page of r.
 func (a *app) show(r route) {
+	if a.sorting.on && (r.page != pagePlaylist || r.id != a.sorting.pid) {
+		a.leaveSorting()
+	}
+	if a.phone && a.route != r {
+		a.phoneEdge, a.phoneBackArmed = ui.Point{}, false
+		a.phoneTrackTarget = nil
+		a.phoneProgram = nil
+		a.phonePlaylistTarget = 0
+		a.phoneSetting = ""
+		a.phonePhotoGallery = nil
+		clear(a.phoneAnchoredPanels)
+		clear(a.phoneCardModals)
+		if a.route.page == pagePlaylist {
+			a.phonePlaylistSearch, a.phonePlaylistEditing = false, false
+			a.playlistFilter.query = ""
+		}
+		if a.route.page == pageSearch {
+			a.dismissSuggestions()
+			if r.page != pageSearch {
+				a.phoneSearchEditing = false
+			}
+		}
+		if r.page == pageSearch && r.query == "" && a.hotFailed {
+			// A hot list that failed before tries once more on a fresh show.
+			a.hotFailed, a.hotAsked = false, false
+		}
+	}
 	a.route = r
+	if a.phone {
+		// A push or pop's direction belongs only to the page that show just
+		// entered. Route replacements inside it — a message category or a
+		// search kind — must not inherit the push that opened the page.
+		a.phoneNavMotion, a.phoneNavFor = 0, phonePageKey{}
+		if a.phoneNavDir != 0 {
+			a.phoneNavMotion, a.phoneNavFor = a.phoneNavDir, a.phonePageKey()
+		}
+		a.phoneNavDir = 0
+	}
 	if r.page == pageSearch {
 		a.query, a.searched = r.query, r
 	}
@@ -122,19 +241,58 @@ func (a *app) load(r route) {
 	case pageHome:
 		a.freshenHome()
 	case pagePlaylist:
-		a.loadPlaylist(r.id, false)
+		if r.id == a.likedPlaylist() && a.profile != nil {
+			a.loadLiked(a.profile.UserID)
+			a.loadPlaylist(r.id, false, true)
+		} else {
+			a.loadPlaylist(r.id, false)
+		}
 	case pageSearch:
-		a.loadSearch(r, false)
+		if r.query != "" {
+			a.loadSearch(r, false)
+		}
 	case pageArtist:
 		a.loadArtist(r.id)
 	case pageAlbum:
 		a.loadAlbum(r.id)
 	case pageUser:
 		a.loadUser(r.id)
+	case pageLibrary:
+		if a.profile != nil {
+			a.loadUser(a.profile.UserID)
+			a.loadSubscribedAlbums()
+		}
+	case pageRank:
+		// Reuse each tab within a visit, but fetch current counts on return.
+		a.playRankWeekLoaded, a.playRankAllLoaded = false, false
+		a.loadPlayRank(a.playRankTab == 0)
+	case pageRecent:
+		a.loadRecentPage()
+	case pageCloud:
+		if !a.cloudLoaded {
+			a.loadCloudPage(false)
+		}
 	case pagePodcast:
 		a.loadPodcast(r.id)
 	case pagePodcasts:
 		a.loadPodcastTab()
+	case pageMessages:
+		if r.id != 0 {
+			a.openThread(r.id)
+		} else if r.section == messagePrivate {
+			// A loaded center keeps its pages on the way back; the polls
+			// and the window's focus refresh it quietly.
+			if !a.msgPage.loaded {
+				a.loadConversations(false)
+			}
+		} else if st := a.noticeStateFor(r.section); !st.page.loaded {
+			a.loadNotifications(r.section, false)
+		}
+	case pageRelations:
+		key := relationKey{uid: r.id, kind: r.relation}
+		if !a.relationState(key).page.loaded {
+			a.loadRelations(key, false)
+		}
 	}
 }
 
@@ -142,11 +300,18 @@ func (a *app) load(r route) {
 // closes Now Playing, which covers the pages.
 func (a *app) back() {
 	if a.nowPlaying {
-		a.nowPlaying = false
+		a.startPhoneClose()
 		return
 	}
+	a.popPage(-1)
+}
+
+func (a *app) popPage(direction int) {
 	if len(a.history) == 0 {
 		return
+	}
+	if a.phone {
+		a.phoneNavDir = direction
 	}
 	a.forward = append(a.forward, a.route)
 	r := a.history[len(a.history)-1]
@@ -157,12 +322,16 @@ func (a *app) back() {
 // goForward goes to the page back left, as the forward button of a mouse
 // does.
 func (a *app) goForward() {
+	a.leaveWallpaper()
 	if len(a.forward) == 0 {
 		return
 	}
 	a.history = append(a.history, a.route)
 	r := a.forward[len(a.forward)-1]
 	a.forward = a.forward[:len(a.forward)-1]
+	if a.phone {
+		a.phoneNavDir = 1
+	}
 	a.nowPlaying = false
 	a.show(r)
 }
@@ -179,18 +348,89 @@ func (a *app) sidebar(c *ui.Context) {
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Children(func() {
 		a.searchField(c)
 
-		ui.Scroll(c.Key("nav")).TrackScroll(&a.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4).Children(func() {
-			a.navItem(c, iconHome, "为你推荐", route{page: pageHome})
-			a.navItem(c, iconDaily, "每日推荐", route{page: pageDaily})
-			a.navItem(c, iconRadio, "私人 FM", route{page: pageFM})
-			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts})
-			a.navItem(c, iconPodcast, "播客", route{page: pagePodcasts})
-			if a.searched.query != "" {
-				a.navItem(c, iconSearch, "搜索结果", a.searched)
+		type navEntry struct {
+			icon  *ui.SVG
+			label string
+			route route
+			badge int
+		}
+		var navBuf [9]navEntry
+		nav := navBuf[:0]
+		nav = append(nav,
+			navEntry{iconHome, "为你推荐", route{page: pageHome}, 0},
+			navEntry{iconDaily, "每日推荐", route{page: pageDaily}, 0},
+			navEntry{iconRadio, "私人 FM", route{page: pageFM}, 0},
+			navEntry{iconCharts, "排行榜", route{page: pageCharts}, 0},
+			navEntry{iconNote, "本地音乐", route{page: pageLocal}, 0},
+			navEntry{iconPodcast, "播客", route{page: pagePodcasts}, 0},
+			navEntry{iconFeed, "动态", route{page: pageFeed}, 0},
+			navEntry{iconMail, "消息", route{page: pageMessages}, a.messageBadge()},
+		)
+		if a.searched.query != "" {
+			nav = append(nav, navEntry{iconSearch, "搜索结果", a.searched, 0})
+		}
+		navN := len(nav)
+		mineHdr, mineN := -1, 0
+		if len(a.mine) > 0 {
+			mineHdr = navN
+			if !a.mineCollapsed {
+				mineN = len(a.mine)
 			}
-			a.myPlaylists(c, "我的歌单", a.mine, true, &a.mineCollapsed)
-			a.myPlaylists(c, "收藏的歌单", a.saved, false, &a.savedCollapsed)
-		})
+		}
+		savedHdr, savedN := -1, 0
+		savedBase := navN
+		if mineHdr >= 0 {
+			savedBase = mineHdr + 1 + mineN
+		}
+		if len(a.saved) > 0 {
+			savedHdr = savedBase
+			if !a.savedCollapsed {
+				savedN = len(a.saved)
+			}
+		}
+		total := savedBase
+		if savedHdr >= 0 {
+			total = savedHdr + 1 + savedN
+		}
+		type sidebarPlKey struct {
+			mine bool
+			id   int64
+		}
+		a.navList.Key = func(row int) any {
+			switch {
+			case row < navN:
+				return nav[row].label
+			case row == mineHdr:
+				return "我的歌单"
+			case mineHdr >= 0 && row > mineHdr && row <= mineHdr+mineN:
+				return sidebarPlKey{true, a.mine[row-mineHdr-1].ID}
+			case row == savedHdr:
+				return "收藏的歌单"
+			case savedHdr >= 0 && row > savedHdr && row <= savedHdr+savedN:
+				return sidebarPlKey{false, a.saved[row-savedHdr-1].ID}
+			default:
+				return row
+			}
+		}
+		ui.List(c.Key("nav"), &a.navList, total, func(row int) {
+			switch {
+			case row < navN:
+				e := nav[row]
+				if e.badge > 0 {
+					a.navItem(c, e.icon, e.label, e.route, e.badge)
+				} else {
+					a.navItem(c, e.icon, e.label, e.route)
+				}
+			case row == mineHdr:
+				a.myPlaylistsHeader(c, "我的歌单", true, &a.mineCollapsed)
+			case mineHdr >= 0 && row > mineHdr && row <= mineHdr+mineN:
+				a.myPlaylistRow(c, &a.mine[row-mineHdr-1], true)
+			case row == savedHdr:
+				a.myPlaylistsHeader(c, "收藏的歌单", false, &a.savedCollapsed)
+			case savedHdr >= 0 && row > savedHdr && row <= savedHdr+savedN:
+				a.myPlaylistRow(c, &a.saved[row-savedHdr-1], false)
+			}
+		}).TrackScroll(&a.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4)
 
 		// What plays, as a card at the foot of the sidebar, over who listens.
 		if tr := a.pl.Current(); tr != nil {
@@ -200,7 +440,7 @@ func (a *app) sidebar(c *ui.Context) {
 	})
 }
 
-func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
+func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, badge ...int) {
 	p := a.pal
 	selected := a.route.page == r.page && !a.nowPlaying
 	b := ui.ButtonBase(c.Key(label)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
@@ -218,7 +458,10 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(17, 17).TextColor(color)
-		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text)
+		ui.Text(c, label).FontSize(13.5).FontWeight(500).TextColor(p.text).Grow(1).MinWidth(0)
+		if len(badge) > 0 && badge[0] > 0 {
+			countBadge(c, badge[0])
+		}
 	})
 	if b.Clicked() {
 		a.open(r)
@@ -241,6 +484,7 @@ func (a *app) sidebarNowPlaying(c *ui.Context, tr *netease.Track) {
 		})
 	})
 	if card.Clicked() {
+		a.commentsPinnedOK = false
 		a.nowPlaying = true
 	}
 }
@@ -251,15 +495,72 @@ const playerBarHeight = 84
 // pageGap is the room between the bar over a page and its content.
 const pageGap = 12
 
+// phoneInlineRoot reports whether the phone's current page is a tab root
+// whose title and primary action share the first row in flow, leaving no
+// empty navigation band under the status bar at rest.
+func (a *app) phoneInlineRoot() bool {
+	if len(a.history) > 0 {
+		return false
+	}
+	switch a.route.page {
+	case pageHome, pagePodcasts, pageFeed, pageLibrary:
+		return true
+	}
+	return false
+}
+
 // insets returns the room the bars over a page take at its top and its
 // bottom: pages pad their content by it, and scroll under the bars.
 func (a *app) insets(c *ui.Context) (top, bottom float32) {
+	if a.phone {
+		safeTop, _, safeBottom, _ := a.phoneWindowSafeArea(c)
+		if !a.phoneHeaderInFlow() {
+			if a.phoneInlineRoot() {
+				top = safeTop
+			} else {
+				top = safeTop + 44
+			}
+		}
+		if safeBottom > 120 {
+			return top, safeBottom
+		}
+		winW, winH := c.Size()
+		bottom = safeBottom + a.phoneDockHeight(safeBottom, winW, winH)
+		return top, bottom
+	}
 	top = topBar(c)
 	if runtime.GOOS == "darwin" {
 		// The edge reaches a little below the traffic lights' strip.
 		top += topEdgePad
 	}
 	return top, playerBarHeight
+}
+
+// phoneDockHeight is how much of the window's foot the phone's floating
+// dock covers above its safe area's inset, plus a little breathing room.
+func (a *app) phoneDockHeight(safeBottom, winW, winH float32) float32 {
+	if a.route.page == pageMessages && a.route.id != 0 {
+		return 8
+	}
+	landscapePhone := winW > winH && winH > 0 && winH < 500
+	if landscapePhone {
+		height := float32(50) + max(8, safeBottom-10) - safeBottom + 10
+		if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+			height += 44 + 8
+		}
+		return height
+	}
+	if a.chromeActive && a.chromeScroll.Inline() && a.pl.Current() != nil && !(a.route.page == pagePlaylist && a.sortingFor(a.route.id)) {
+		return float32(56) + max(10, safeBottom-14) - safeBottom + 12
+	}
+	height := float32(62) + max(10, safeBottom-14) - safeBottom + 12
+	if a.pl.Current() != nil {
+		height += 56 + 8
+	}
+	if a.route.page == pagePlaylist && a.sortingFor(a.route.id) {
+		height += 48 + 7
+	}
+	return height
 }
 
 // topEdgePad is the room the edge over a page leaves below the strip, on
@@ -291,7 +592,13 @@ func (a *app) startMark(c *ui.Context) {
 	b := ui.Box(c.Key("start-mark")).Height(0).Bounds()
 	if b.W > 0 {
 		top, _ := a.insets(c)
-		a.underTop = b.Y < top+pageGap-0.5
+		threshold := top + pageGap - 0.5
+		if a.phone && a.phoneInlineRoot() {
+			// Collapse into the frosted top bar once the inline title row
+			// has scrolled up toward the status bar.
+			threshold = top - 24
+		}
+		a.underTop = b.Y < threshold
 	}
 }
 
@@ -321,9 +628,13 @@ func edgeShown(el ui.Element, under bool) float32 {
 // the back button once there is a page to go back to.
 func (a *app) pageTop(c *ui.Context) {
 	top, _ := a.insets(c)
-	edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow().
-		Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
-	edge.Opacity(edgeShown(edge, a.underTop))
+	edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
+	shown := edgeShown(edge, a.underTop)
+	if shown > 0.001 {
+		edge.Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg}).Opacity(shown)
+	} else {
+		edge.Opacity(0)
+	}
 	if len(a.history) > 0 || len(a.forward) > 0 {
 		ui.Row(c).Absolute().Top(0).Left(20).Height(topBar(c)).AlignItems(ui.Center).Children(func() {
 			back := iconButton(c.Key("back"), iconBack, 18, a.pal.muted, "返回").Disabled(len(a.history) == 0)
@@ -343,7 +654,7 @@ func (a *app) pageTop(c *ui.Context) {
 func (a *app) content(c *ui.Context) {
 	// A new page starts at its top. Not as it is opened: a control in a
 	// list, as a page's tabs in its header, opens it as the list builds.
-	if a.scrolled != a.route {
+	if !a.phone && a.scrolled != a.route {
 		a.trackList, a.pageScroll, a.scrolled = ui.ListState{}, ui.ScrollState{}, a.route
 	}
 	// Pages mark where their content is, as they scroll.
@@ -358,7 +669,11 @@ func (a *app) content(c *ui.Context) {
 	case pagePlaylist:
 		a.playlistPage(c)
 	case pageSearch:
-		a.searchPage(c)
+		if r := a.route; a.phone && r.query == "" {
+			a.phoneSearchHistory(c)
+		} else {
+			a.searchPage(c)
+		}
 	case pageFM:
 		a.fmPage(c)
 	case pageArtist:
@@ -371,6 +686,24 @@ func (a *app) content(c *ui.Context) {
 		a.podcastPage(c)
 	case pagePodcasts:
 		a.podcastsPage(c)
+	case pageFeed:
+		a.phoneFeed(c)
+	case pageMessages:
+		a.messagesPage(c)
+	case pageRelations:
+		a.relationsPage(c)
+	case pageLocal:
+		a.localPage(c)
+	case pageLibrary:
+		a.phoneLibrary(c)
+	case pageRank:
+		a.rankPage(c)
+	case pageRecent:
+		a.recentPage(c)
+	case pageCloud:
+		a.cloudPage(c)
+	case pageSettings:
+		a.settingsView(c)
 	}
 }
 
@@ -380,7 +713,7 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 	top, bottom := a.insets(c)
 	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(12).Children(func() {
 		ui.Text(c, err).TextColor(a.pal.muted).FontSize(13)
-		if retry != nil && ui.Button(c, "重试").Clicked() {
+		if retry != nil && a.settingButton(c, "retry", "重试", false).Clicked() {
 			retry()
 		}
 	})
@@ -388,8 +721,16 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 
 // Loading what the pages show.
 
+type homeFeed struct {
+	featured, charts, recommended []netease.Playlist
+	daily                         []netease.Track
+	at                            time.Time
+	loaded                        bool
+}
+
 func (a *app) loadHome() {
 	a.homeLoading, a.homeErr = true, ""
+	revision := a.accountRevision
 	signedIn := a.profile != nil
 	at := time.Now()
 	go func() {
@@ -401,19 +742,28 @@ func (a *app) loadHome() {
 			rec, _ = netease.RecommendedPlaylists()
 		}
 		a.post(func() {
-			a.homeLoading = false
-			if err1 != nil && err2 != nil {
-				// Loading the new day's again, what shows stays, to try
-				// once more.
-				if len(a.featured) == 0 && len(a.charts) == 0 {
-					a.homeErr = "无法连接网易云音乐，请检查网络"
-				}
-				return
-			}
-			a.featured, a.charts, a.daily, a.recPlaylists = featured, charts, daily, rec
-			a.homeAt = at
+			a.homeLoaded(revision, homeFeed{
+				featured: featured, charts: charts, recommended: rec, daily: daily,
+				at: at, loaded: err1 == nil || err2 == nil,
+			})
 		})
 	}()
+}
+
+func (a *app) homeLoaded(revision uint64, feed homeFeed) {
+	if revision != a.accountRevision {
+		return
+	}
+	a.homeLoading = false
+	if !feed.loaded {
+		// Loading the new day's again, what shows stays, to try once more.
+		if len(a.featured) == 0 && len(a.charts) == 0 {
+			a.homeErr = "无法连接网易云音乐，请检查网络"
+		}
+		return
+	}
+	a.featured, a.charts, a.daily, a.recPlaylists = feed.featured, feed.charts, feed.daily, feed.recommended
+	a.homeAt = feed.at
 }
 
 // freshenHome loads the home page again once NetEase has picked the day's
@@ -438,10 +788,10 @@ func dailyRenewed(loaded, now time.Time) bool {
 	return loaded.Before(six)
 }
 
-func (a *app) loadPlaylist(id int64, thenPlay bool) {
-	if pl := a.playlists[id]; pl != nil {
+func (a *app) loadPlaylist(id int64, thenPlay bool, refresh ...bool) {
+	if pl := a.playlists[id]; pl != nil && !(len(refresh) > 0 && refresh[0]) {
 		if thenPlay {
-			a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
+			a.playPlaylist(pl, 0, a.pl.Shuffle())
 		}
 		return
 	}
@@ -450,27 +800,34 @@ func (a *app) loadPlaylist(id int64, thenPlay bool) {
 	}
 	a.loadingPl[id] = true
 	delete(a.plErr, id)
+	fetch, profile, revision := playlistDetail, a.profile, a.likeSync.revision
 	go func() {
-		pl, err := netease.PlaylistDetail(id)
-		a.post(func() {
-			delete(a.loadingPl, id)
-			if err != nil {
-				a.plErr[id] = "歌单加载失败"
-				return
-			}
-			a.playlists[id] = pl
-			if thenPlay {
-				a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
-			}
-		})
+		pl, err := fetch(id)
+		a.post(func() { a.playlistLoaded(id, profile, revision, thenPlay, pl, err) })
 	}()
 }
 
-func firstPlayable(tracks []netease.Track) int {
-	for i := range tracks {
-		if tracks[i].Playable() {
-			return i
-		}
+func (a *app) playlistLoaded(id int64, profile *netease.Profile, revision uint64, thenPlay bool, pl *netease.Playlist, err error) {
+	if a.profile != profile {
+		return
 	}
-	return 0
+	delete(a.loadingPl, id)
+	if id == a.likedPlaylist() && (revision != a.likeSync.revision || len(a.likeSync.changes) != 0) {
+		if len(a.likeSync.changes) == 0 {
+			a.loadPlaylist(id, thenPlay, true)
+		}
+		return
+	}
+	if err != nil {
+		a.plErr[id] = "歌单加载失败"
+		return
+	}
+	a.playlists[id] = pl
+	a.mergeLocalPlaylistTracks(pl)
+	d := a.remainingPlaylist(pl)
+	if thenPlay {
+		a.playPlaylist(pl, 0, a.pl.Shuffle())
+	} else if a.route == (route{page: pagePlaylist, id: id}) {
+		a.morePlaylistSongs(d)
+	}
 }

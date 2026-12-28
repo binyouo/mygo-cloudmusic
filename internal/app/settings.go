@@ -11,6 +11,11 @@ import (
 // settings are the listener's choices, kept in settings.json in the user
 // data directory.
 type settings struct {
+	WallpaperIdleSeconds int `json:"wallpaperIdleSeconds"`
+	// MenuBarLyrics shows the current lyric and playback controls in macOS's menu bar.
+	MenuBarLyrics bool `json:"menuBarLyrics"`
+	// MenuBarWidth is the space for lyrics in points, excluding controls.
+	MenuBarWidth float64 `json:"menuBarWidth"`
 	// Notch shows the quick player around the notch: the listener turns
 	// it on.
 	Notch bool `json:"notch"`
@@ -34,9 +39,14 @@ type settings struct {
 	// LyricsStage shows lyrics on the stage, Folia's style, in Now
 	// Playing, rather than scrolling.
 	LyricsStage bool `json:"lyricsStage"`
+	// LyricsBlur softens inactive lines in the scrolling lyrics pane.
+	LyricsBlur bool `json:"lyricsBlur"`
 	// StageStyle is how the stage sets its lyrics (stageStyles): empty for
 	// Folia's classic, or the id of another of its visualizers.
 	StageStyle string `json:"stageStyle,omitempty"`
+	// PlayerStyle is how Now Playing shows the song playing
+	// (playerStyles): empty for its cover, or a retro player's id.
+	PlayerStyle string `json:"playerStyle,omitempty"`
 	// StageSparks throws sparks off each word on the stage as it is sung,
 	// whatever its style.
 	StageSparks bool `json:"stageSparks,omitempty"`
@@ -44,7 +54,13 @@ type settings struct {
 	Volume float64 `json:"volume"`
 	// Normalize evens out the loudness of tracks, by what NetEase
 	// measured of each.
-	Normalize bool `json:"normalize"`
+	Normalize   bool `json:"normalize"`
+	AdaptiveMix bool `json:"adaptiveMix"`
+	// MotionArtwork enables animated covers and the flowing album-color background.
+	MotionArtwork bool `json:"motionArtwork"`
+	// CoverTransition dissolves one song's cover into the next's; off, the
+	// new cover shows at once.
+	CoverTransition bool `json:"coverTransition"`
 	// HotComments shows a song's hot comments in its quiet parts, in
 	// place of the lyrics (quietComment): the listener turns it on.
 	HotComments bool `json:"hotComments"`
@@ -52,6 +68,12 @@ type settings struct {
 	// rising and swelling with the bass: an experiment the listener turns
 	// on.
 	Fog bool `json:"fog"`
+	// The landscape player defaults to the same smoky backdrop as the desktop
+	// presentation. An override keeps that choice separate from portrait.
+	PhoneLandscapeFog *bool `json:"phoneLandscapeFog,omitempty"`
+	// PhoneBackdropMotion turns the phone's Now Playing backdrop into the
+	// cover come alive; off, it stays the still wash. On unless turned off.
+	PhoneBackdropMotion *bool `json:"phoneBackdropMotion,omitempty"`
 	// AppIcon is where the app's icon shows on macOS (appIcons); elsewhere
 	// it is always in the notification area.
 	AppIcon string `json:"appIcon"`
@@ -62,13 +84,33 @@ type settings struct {
 	// keeps none.
 	CacheMB int `json:"cacheMB"`
 	// SearchHistory keeps submitted keywords, most recent first.
-	SearchHistory []string `json:"searchHistory,omitempty"`
+	SearchHistory []string        `json:"searchHistory,omitempty"`
+	Shortcuts     *shortcutConfig `json:"shortcuts,omitempty"`
+	// MsgRead is when each private-message thread was last read, by the
+	// other account's ID: unread counts older than it stay quiet.
+	MsgRead map[int64]int64 `json:"msgRead,omitempty"`
+	// NoticeRead is when each message-center notification category was
+	// last read, by its stable key.
+	NoticeRead map[string]int64 `json:"noticeRead,omitempty"`
+	// LocalTagsVersion records the one-time reread of legacy MP3 tags.
+	LocalTagsVersion int `json:"localTagsVersion,omitempty"`
 
 	path string // where they were loaded from, and are saved to
 }
 
 func defaultSettings() settings {
-	return settings{NotchActivity: true, Quality: "exhigh", Appearance: "system", Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
+	return settings{AdaptiveMix: true, MotionArtwork: true, CoverTransition: true, LyricsBlur: true, WallpaperIdleSeconds: 120, MenuBarWidth: 180, NotchActivity: true, Quality: "exhigh", Appearance: "system", Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
+}
+
+func (s settings) playingFog(phone, wide bool) bool {
+	if phone && wide {
+		return s.PhoneLandscapeFog == nil || *s.PhoneLandscapeFog
+	}
+	return s.Fog
+}
+
+func (s settings) phoneBackdropMotion() bool {
+	return s.PhoneBackdropMotion == nil || *s.PhoneBackdropMotion
 }
 
 func settingsPath() (string, error) {
@@ -121,9 +163,28 @@ func loadSettings() settings {
 	s := defaultSettings()
 	if path, err := settingsPath(); err == nil {
 		if b, err := os.ReadFile(path); err == nil {
-			json.Unmarshal(b, &s)
+			s = parseSettings(b)
 		}
 		s.path = path
+	}
+	return s
+}
+
+func parseSettings(b []byte) settings {
+	s := defaultSettings()
+	json.Unmarshal(b, &s)
+	// Retired fixed-duration choices become AutoMix. Preserve explicit gapless,
+	// including preferences saved before adaptiveMix was introduced.
+	var previous struct {
+		AdaptiveMix      *bool `json:"adaptiveMix"`
+		CrossfadeSeconds *int  `json:"crossfadeSeconds"`
+	}
+	if json.Unmarshal(b, &previous) == nil && previous.CrossfadeSeconds != nil {
+		if *previous.CrossfadeSeconds > 0 {
+			s.AdaptiveMix = true
+		} else if previous.AdaptiveMix == nil && *previous.CrossfadeSeconds == 0 {
+			s.AdaptiveMix = false
+		}
 	}
 	return s
 }
@@ -145,15 +206,19 @@ func (s settings) save() error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+// setThemeSource applies the appearance through mygo's theme module.
+// Tests stub it: it needs the running event loop.
+var setThemeSource = mygo.Theme.SetSource
+
 // applyAppearance makes the windows light, dark, or follow the system.
 func (s settings) applyAppearance() {
 	switch s.Appearance {
 	case "light":
-		mygo.Theme.SetSource(mygo.ThemeLight)
+		setThemeSource(mygo.ThemeLight)
 	case "dark":
-		mygo.Theme.SetSource(mygo.ThemeDark)
+		setThemeSource(mygo.ThemeDark)
 	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+		setThemeSource(mygo.ThemeSystem)
 	}
 }
 

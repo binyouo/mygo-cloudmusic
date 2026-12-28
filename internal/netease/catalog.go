@@ -78,6 +78,7 @@ type AlbumProfile struct {
 	Artists     []Artist `json:"artists"`
 	PublishTime int64    `json:"publishTime"` // Unix milliseconds
 	Size        int      `json:"size"`        // how many songs it has
+	Company     string   `json:"company"`
 	Description string   `json:"description"`
 	Songs       []Track  `json:"-"`
 }
@@ -102,6 +103,23 @@ func AlbumDetail(id int64) (*AlbumProfile, error) {
 	return al, nil
 }
 
+// AlbumActivity is the album's changing counts, separate from its songs.
+type AlbumActivity struct {
+	SubCount     int  `json:"subCount"`
+	CommentCount int  `json:"commentCount"`
+	IsSub        bool `json:"isSub"`
+}
+
+// AlbumDynamic returns an album's collection and comment counts.
+func AlbumDynamic(id int64) (*AlbumActivity, error) {
+	var res AlbumActivity
+	err := get("/api/album/detail/dynamic", url.Values{"id": {strconv.FormatInt(id, 10)}}, &res)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // ArtistAlbums returns limit of an artist's albums from offset, the newest
 // first, and whether they have more.
 func ArtistAlbums(id int64, limit, offset int) ([]AlbumProfile, bool, error) {
@@ -122,16 +140,28 @@ type User struct {
 	Signature string `json:"signature"`
 	Followeds int    `json:"followeds"` // their followers
 	Follows   int    `json:"follows"`
+	// ArtistID is their artist's page, or 0 when they are none.
+	ArtistID int64 `json:"artistId"`
+	// UserType is NetEase's account kind: zero is a normal listener, 4 an
+	// artist, and the other nonzero kinds official or otherwise special.
+	UserType int `json:"userType"`
+	// Level and ListenSongs come from the top-level fields of /api/v1/user/detail.
+	Level       int `json:"-"`
+	ListenSongs int `json:"-"`
 }
 
 // UserDetail returns who a user is.
 func UserDetail(id int64) (*User, error) {
 	var res struct {
-		Profile User `json:"profile"`
+		Level       int  `json:"level"`
+		ListenSongs int  `json:"listenSongs"`
+		Profile     User `json:"profile"`
 	}
 	if err := get("/api/v1/user/detail/"+strconv.FormatInt(id, 10), nil, &res); err != nil {
 		return nil, err
 	}
+	res.Profile.Level = res.Level
+	res.Profile.ListenSongs = res.ListenSongs
 	return &res.Profile, nil
 }
 

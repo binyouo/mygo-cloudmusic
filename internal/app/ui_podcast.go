@@ -186,10 +186,14 @@ func (a *app) podcastPage(c *ui.Context) {
 		a.trackSkeleton(c, s, true, func(c *ui.Context) { a.playlistHeaderSkeleton(c, s) })
 		return
 	}
+	if a.phone {
+		a.podcastPhonePage(c, d)
+		return
+	}
 	pod := d.podcast
 	cur := a.pl.Current()
 	a.scrollPage(c, func() {
-		ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 8, 0).Children(func() {
+		a.detailHeader(c).Padding(0, 0, 8, 0).Children(func() {
 			ui.Box(c).Size(212, 212).Radius(14).Shadow(0, 18, 40, -10, p.cardShade).Children(func() {
 				a.coverFill(c, pod.PicURL, 600, 14)
 			})
@@ -210,7 +214,7 @@ func (a *app) podcastPage(c *ui.Context) {
 				if desc := strings.TrimSpace(pod.Description); desc != "" {
 					ui.Text(c, strings.ReplaceAll(desc, "\n", " ")).FontSize(12.5).TextColor(p.muted).MaxLines(2).LineHeight(1.45).Margin(2, 0, 0, 0)
 				}
-				ui.Row(c).Gap(10).Margin(10, 0, 0, 0).Children(func() {
+				ui.Row(c).Wrap().Gap(10).Margin(10, 0, 0, 0).Children(func() {
 					if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 						a.playProgram(d, 0)
 					}
@@ -240,8 +244,9 @@ func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *netease.Trac
 	p := a.pal
 	pr := &d.programs[i]
 	playing := cur != nil && cur.ProgramID == pr.ID
+	playable := pr.MainSong.ID != 0
 	row := ui.ButtonBase(c).Height(60).PaddingX(12).Gap(14).Radius(8).AlignItems(ui.Center).FocusRing(false).
-		Label(pr.Name).Disabled(pr.MainSong.ID == 0)
+		Label(pr.Name).Disabled(!playable && !a.phone)
 	switch {
 	case playing:
 		row.Background(p.accent.Alpha(0.08))
@@ -264,31 +269,49 @@ func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *netease.Trac
 		if playing {
 			a.nowPlayingBars(c)
 		}
-		// A liked episode's heart shows; the others' as the pointer is on them.
-		ui.Box(c).Size(32, 32).Center().Children(func() {
-			if a.likedPrograms[pr.ID] || row.Hovered() {
-				tr := pr.Track(d.podcast)
-				a.likeButton(c.Key("like"), &tr, 15, p.muted)
-			}
-		})
+		if !a.phone {
+			// A liked episode's heart shows; the others' as the pointer is on them.
+			ui.Box(c).Size(32, 32).Center().Children(func() {
+				if a.likedPrograms[pr.ID] || row.Hovered() {
+					tr := pr.Track(d.podcast)
+					a.likeButton(c.Key("like"), &tr, 15, p.muted)
+				}
+			})
+		}
 		ui.Text(c, clock(time.Duration(pr.Duration)*time.Millisecond)).FontSize(12).FontFeatures("tnum").TextColor(p.muted)
+		if a.phone {
+			tr := pr.Track(d.podcast)
+			a.phoneTrackActions(c.Key("program-actions"), &tr, 0, p.muted)
+		}
 	})
 	if row.Clicked() {
-		a.playProgram(d, i)
+		if playable {
+			a.playProgram(d, i)
+		} else if a.phone {
+			tr := pr.Track(d.podcast)
+			a.openPhoneProgramFrom(&tr, row.Bounds(), 8)
+		}
 	}
 }
 
 // podcastRow is a podcast in a list, opening its page.
 func (a *app) podcastRow(c *ui.Context, pod *netease.Podcast) {
 	p := a.pal
+	target := route{page: pagePodcast, id: pod.ID}
 	row := ui.ButtonBase(c).Padding(10, 12).Gap(14).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(pod.Name)
 	if row.Hovered() {
 		row.Background(p.hover)
 	}
 	row.Children(func() {
-		a.cover(c, pod.PicURL, 160, 64, 8)
+		cov := a.cover(c.Key("pod-cov"), pod.PicURL, 160, 64, 8)
+		if a.phone {
+			a.phoneNavArt(cov, target)
+		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, pod.Name).FontSize(14).FontWeight(600).SingleLine()
+			title := ui.Text(c.Key("pod-name"), pod.Name).FontSize(14).FontWeight(600).SingleLine()
+			if a.phone {
+				a.phoneNavTitle(title, target)
+			}
 			meta := []string{fmt.Sprintf("%d 期", pod.ProgramCount)}
 			if pod.DJ.Nickname != "" {
 				meta = append([]string{pod.DJ.Nickname}, meta...)
@@ -306,13 +329,59 @@ func (a *app) podcastRow(c *ui.Context, pod *netease.Podcast) {
 
 // programPane is what the episode playing is about, in Now Playing, in
 // place of a song's lyrics.
-func (a *app) programPane(c *ui.Context, tr *netease.Track) {
-	ui.Scroll(c.Key(tr.ProgramID)).Grow(1).Padding(4, 12, 48, 0).Children(func() {
+func (a *app) programPane(c *ui.Context, tr *netease.Track, ink ui.Color) {
+	ui.Scroll(c.Key(tr.ProgramID)).Grow(1).MinHeight(0).Padding(4, 12, 48, 0).Children(func() {
 		desc := strings.TrimSpace(tr.Description)
 		if desc == "" {
 			desc = "这期节目没有简介"
 		}
-		ui.Text(c, desc).FontSize(15).LineHeight(1.7).TextColor(white.Alpha(0.75))
+		ui.Text(c, desc).FontSize(15).LineHeight(1.7).TextColor(ink.Alpha(0.75))
+	})
+}
+
+func (a *app) openPhoneProgram(tr *netease.Track) {
+	a.openPhoneProgramFrom(tr, ui.Rect{}, 12)
+}
+
+func (a *app) openPhoneProgramFrom(tr *netease.Track, origin ui.Rect, radius float32) {
+	selected := *tr
+	a.phoneProgram = &selected
+	if origin.W > 0 && origin.H > 0 {
+		a.phoneCardOrigin = origin
+		a.phoneCardRadius = radius
+	}
+	if a.phoneCardModals != nil {
+		if st := a.phoneCardModals["program-card"]; st != nil && st.closing {
+			st.closing = false
+			st.pull = ui.Point{}
+		}
+	}
+}
+
+func (a *app) phoneProgramSheet(c *ui.Context) {
+	tr := a.phoneProgram
+	if tr == nil {
+		a.chromeNativeProgramShown = 0
+		return
+	}
+	if a.chromeActive && a.chrome != nil {
+		if a.chromeNativeProgramShown != tr.ProgramID {
+			a.chromeNativeProgramShown = tr.ProgramID
+			desc := strings.TrimSpace(tr.Description)
+			if desc == "" {
+				desc = "这期节目没有简介"
+			}
+			a.chrome.PresentTextSheet("节目简介", tr.Name, desc, a.pal.dark || a.nowPlaying)
+		}
+		return
+	}
+	ink := a.pal.text
+	if a.nowPlaying {
+		ink = white
+	}
+	a.phoneCardModal(c.Key(tr.ProgramID), "program-card", "节目简介", "", a.nowPlaying, func() { a.phoneProgram = nil }, func() {
+		ui.Text(c.Key("program-title"), tr.Name).FontSize(17).FontWeight(700).MaxLines(2).Padding(4, 0, 8, 0).Shrink(0)
+		a.programPane(c, tr, ink)
 	})
 }
 
@@ -408,6 +477,58 @@ func (t *podcastTab) unsubscribed(id int64) {
 	t.subs = slices.DeleteFunc(t.subs, func(p netease.Podcast) bool { return p.ID == id })
 }
 
+// podcastPhonePage lays out a podcast detail page with the same immersive
+// blurred backdrop header and overlapping sheet as playlists and albums,
+// replacing the desktop 212×212 vertical stack.
+func (a *app) podcastPhonePage(c *ui.Context, d *podcastData) {
+	id := a.route.id
+	pod := d.podcast
+	cur := a.pl.Current()
+	kicker := "播客"
+	if pod.Category != "" {
+		kicker += " · " + pod.Category
+	}
+	meta := fmt.Sprintf("%d 期 · %s 人订阅", pod.ProgramCount, count(int(pod.SubCount)))
+	var openDJ func()
+	if pod.DJ.UserID != 0 {
+		openDJ = func() { a.open(route{page: pageUser, id: pod.DJ.UserID}) }
+	}
+	a.scrollPage(c, func() {
+		a.phoneDetailHeader(c, phoneDetail{
+			cover:       pod.PicURL,
+			kicker:      kicker,
+			title:       pod.Name,
+			creator:     pod.DJ.Nickname,
+			openCreator: openDJ,
+			meta:        meta,
+			desc:        strings.ReplaceAll(strings.TrimSpace(pod.Description), "\n", " "),
+			playLabel:   "播放最新一期",
+			count:       pod.ProgramCount,
+			play:        func() { a.playProgram(d, 0) },
+			actions: func() {
+				icon, label := iconPlus, "订阅"
+				if pod.Subed {
+					icon, label = iconCheck, "已订阅"
+				}
+				a.phoneDetailSegment(c, icon, label, func() { a.toggleSubscribe(d) }).
+					Disabled(d.subscribing)
+				phoneDetailDivider(c)
+				a.phoneDetailSegment(c, iconShare, "分享", func() {
+					copyText(fmt.Sprintf("https://music.163.com/djradio?id=%d", pod.ID))
+					a.toast = "已复制链接"
+				})
+			},
+		})
+		for i := range d.programs {
+			a.programRow(c.Key(d.programs[i].ID), d, i, cur)
+		}
+		a.pageFoot(c, &d.page, func() { a.loadPrograms(id) })
+		if d.page.loaded && len(d.programs) == 0 {
+			a.empty(c, "暂无节目")
+		}
+	})
+}
+
 func (a *app) podcastsPage(c *ui.Context) {
 	t := a.podcastTab
 	if !t.hotPage.loaded && !t.loading {
@@ -415,10 +536,18 @@ func (a *app) podcastsPage(c *ui.Context) {
 		return
 	}
 	top, bottom := a.insets(c)
-	ui.Scroll(c.Key("podcasts")).TrackScroll(&a.pageScroll).Grow(1).Padding(top+pageGap, pagePad, bottom+48, pagePad).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
+	topPad := top + pageGap
+	if a.phone && a.phoneInlineRoot() {
+		topPad = top + 3
+	}
+	ui.Scroll(c.Key("podcasts")).TrackScroll(a.ps()).Grow(1).Padding(topPad, a.pagePadding(), bottom+48, a.pagePadding()).ScrollbarInsets(top, 0, bottom, 0).Children(func() {
 		a.startMark(c)
 		defer a.endMark(c)
-		a.heading(c, "播客", "")
+		if a.phone {
+			a.phoneLargeTitleSpacer(c, 32, 14)
+		} else {
+			a.heading(c, "播客", "")
+		}
 		cols := a.columns(c, 150)
 		if !t.hotPage.loaded {
 			s := a.pageShimmer(c)
@@ -428,8 +557,35 @@ func (a *app) podcastsPage(c *ui.Context) {
 			a.playlistCardsSkeleton(c, s, cols*2, 150, true)
 			return
 		}
-		// The first list starts right under the heading.
 		first := true
+		if a.phone && len(t.subs) > 0 {
+			ui.Text(c, "我的订阅").FontSize(18).FontWeight(700).Margin(4, 0, 10, 0)
+			first = false
+			a.phoneShelf(c, ui.SnapProximity, func() {
+				for i := range t.subs {
+					pod := &t.subs[i]
+					id := pod.ID
+					target := route{page: pagePodcast, id: id}
+					card := ui.ButtonBase(c.Key(id)).Width(120).Column().Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(pod.Name)
+					phonePressScale(c, card, 0.97)
+					card.Children(func() {
+						art := ui.Box(c.Key("sub-art")).AspectRatio(1).Radius(10)
+						a.phoneNavArt(art, target)
+						art.Children(func() {
+							a.coverFill(c, pod.PicURL, 400, 10)
+						})
+						title := ui.Text(c.Key("sub-title"), pod.Name).FontSize(13).FontWeight(600).SingleLine()
+						a.phoneNavTitle(title, target)
+						if pod.LastProgram != "" {
+							ui.Text(c, pod.LastProgram).FontSize(11.5).TextColor(a.pal.muted).SingleLine().Margin(-3, 0, 0, 0)
+						}
+					})
+					if card.Clicked() {
+						a.open(target)
+					}
+				}
+			})
+		}
 		list := func(title string, pods []netease.Podcast) {
 			if len(pods) == 0 {
 				return
@@ -438,13 +594,25 @@ func (a *app) podcastsPage(c *ui.Context) {
 				s.Margin(0, 0, 14, 0)
 			}
 			first = false
-			ui.Grid(c.Key(title)).Columns(cols).GapX(20).GapY(28).Children(func() {
+			if a.phone {
+				keys := make([]any, len(pods))
 				for i := range pods {
-					a.podcastCard(c.Key(pods[i].ID), &pods[i])
+					keys[i] = pods[i].ID
 				}
-			})
+				a.phoneReflowGrid(c, "pod-grid-"+title, cols, 20, 28, keys, func(i int) {
+					a.podcastCard(c.Key("card"), &pods[i])
+				})
+			} else {
+				ui.Grid(c.Key(title)).Columns(cols).GapX(20).GapY(28).Children(func() {
+					for i := range pods {
+						a.podcastCard(c.Key(pods[i].ID), &pods[i])
+					}
+				})
+			}
 		}
-		list("我的订阅", t.subs)
+		if !a.phone {
+			list("我的订阅", t.subs)
+		}
 		list("精选播客", t.picks)
 		list("热门播客", t.hot)
 		a.pageFoot(c, &t.hotPage, a.loadHotPodcasts)
@@ -463,7 +631,9 @@ func (a *app) podcastCard(c *ui.Context, pod *netease.Podcast) {
 		sub = pod.DJ.Nickname
 	}
 	id := pod.ID
+	target := route{page: pagePodcast, id: id}
+	a.phoneNextCoverRoute = target
 	if a.coverCard(c, pod.Name, pod.PicURL, pod.PlayCount, sub, func() { a.playPodcast(id) }) {
-		a.open(route{page: pagePodcast, id: id})
+		a.open(target)
 	}
 }

@@ -6,6 +6,15 @@ import (
 	"strconv"
 )
 
+// SubscribeAlbum collects an album for the listener, or removes it.
+func SubscribeAlbum(id int64, subscribe bool) error {
+	path := "/api/album/unsub"
+	if subscribe {
+		path = "/api/album/sub"
+	}
+	return post(path, url.Values{"id": {strconv.FormatInt(id, 10)}}, &struct{}{})
+}
+
 // SubscribePodcast subscribes the listener to a podcast, or unsubscribes
 // them.
 func SubscribePodcast(id int64, subscribe bool) error {
@@ -52,6 +61,24 @@ func FollowedArtists() ([]ArtistProfile, error) {
 			HasMore bool            `json:"hasMore"`
 		}
 		if err := get("/api/artist/sublist", subQuery(offset), &res); err != nil {
+			return nil, err
+		}
+		out = append(out, res.Data...)
+		if !res.HasMore || len(res.Data) == 0 {
+			return out, nil
+		}
+	}
+}
+
+// SubscribedAlbums returns the albums the listener collected, newest first.
+func SubscribedAlbums() ([]AlbumProfile, error) {
+	var out []AlbumProfile
+	for offset := 0; ; offset += subPage {
+		var res struct {
+			Data    []AlbumProfile `json:"data"`
+			HasMore bool           `json:"hasMore"`
+		}
+		if err := get("/api/album/sublist", subQuery(offset), &res); err != nil {
 			return nil, err
 		}
 		out = append(out, res.Data...)
