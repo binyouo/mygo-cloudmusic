@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
 
 def main():
     identity = os.environ.get('MYGO_SIGNING_IDENTITY', 'MyGo CloudMusic Local Signing')
-    identifier = 'dev.egoist.cloudmusic.keychain-test'
+    identifier = 'io.github.binyouo.cloudmusic.keychain-test'
     service = identifier + '.' + str(uuid.uuid4())
     with tempfile.TemporaryDirectory(prefix='mygo-keychain-test-') as temporary:
         folder = Path(temporary)

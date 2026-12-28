@@ -1,7 +1,7 @@
 import Foundation
 
 final class CloudMusicBeatPlugin: MyGoPlugin {
-    private let work = DispatchQueue(label: "dev.egoist.cloudmusic.automix", qos: .utility)
+    private let work = DispatchQueue(label: "io.github.binyouo.cloudmusic.automix", qos: .utility)
     private var models: [URL: CloudMusicCoreMLModel] = [:]
 
     private func model(_ root: URL, _ name: String) throws -> CloudMusicCoreMLModel {

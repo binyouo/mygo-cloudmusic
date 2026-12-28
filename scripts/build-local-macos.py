@@ -56,7 +56,9 @@ def main():
     root = Path(__file__).resolve().parents[1]
     config = json.loads((root / 'mygo.json').read_text())
     local_name = 'MyGo云音乐'
-    local_identifier = config['identifier'] + '.local'
+    # Not mygo.json's identifier: the login in the Keychain is bound to this
+    # one, through the helper, and could not be read under another.
+    local_identifier = 'dev.egoist.cloudmusic.local'
     identity = os.environ.get('MYGO_SIGNING_IDENTITY', 'MyGo CloudMusic Local Signing')
     # The certificate authenticates the caller; the unchanged helper keeps
     # the Keychain partition identity, which a self-signed certificate cannot.

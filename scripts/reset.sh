@@ -13,7 +13,7 @@
 set -euo pipefail
 
 name="MyGo 云音乐"
-id="dev.egoist.cloudmusic"
+id="io.github.binyouo.cloudmusic"
 release=0 keep_login=0 songs=0
 for arg in "$@"; do
 	case "$arg" in
@@ -70,9 +70,13 @@ fi
 # The installed build keeps the login in the Keychain, the development one
 # in the session file above.
 if [[ $release == 1 && $keep_login == 0 ]]; then
-	if security delete-generic-password -s "$id" -a netease-session >/dev/null 2>&1; then
-		echo "removed the login from the Keychain"
-	fi
+	# Up to 0.1.27 it was kept under the former identifier, which the app
+	# still takes a login from.
+	for service in "$id" dev.egoist.cloudmusic; do
+		if security delete-generic-password -s "$service" -a netease-session >/dev/null 2>&1; then
+			echo "removed the login from the Keychain"
+		fi
+	done
 fi
 
 if [[ $songs == 1 && -d $cache ]]; then
