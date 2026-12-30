@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -287,11 +287,11 @@ func localArtworkExists(pic string) bool {
 	if !strings.HasPrefix(pic, "file:") {
 		return true
 	}
-	parsed, err := url.Parse(pic)
+	path, err := netease.FilePath(pic)
 	if err != nil {
 		return false
 	}
-	info, err := os.Stat(filepath.FromSlash(parsed.Path))
+	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }
 
@@ -485,7 +485,11 @@ func (a *app) localPage(c *ui.Context) {
 	top, bottom := a.insets(c)
 	ui.Column(c).Grow(1).Padding(top+pageGap, a.pagePadding(), bottom+32, a.pagePadding()).Children(func() {
 		header(c)
-		help := "将音频或 LRC 拖到窗口，或按 ⌘O 选择文件。歌词按同名音频匹配，单独导入也可用于当前播放的本地歌曲。"
+		open := "Ctrl+O"
+		if runtime.GOOS == "darwin" {
+			open = "⌘O"
+		}
+		help := "将音频或 LRC 拖到窗口，或按 " + open + " 选择文件。歌词按同名音频匹配，单独导入也可用于当前播放的本地歌曲。"
 		if a.phone {
 			help = "从文件选取音频或 LRC。歌词按同名音频匹配。"
 		}
