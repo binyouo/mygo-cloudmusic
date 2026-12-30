@@ -1033,8 +1033,9 @@ func TestReadAllClearsAllMessageCategories(t *testing.T) {
 	a.countsLoaded = true
 	a.noticeStateFor(messageComments).page.loaded = true
 	a.noticeStateFor(messageComments).items = []netease.Notification{{ID: 10, Kind: netease.NoticeComment, Time: 300}}
-	if got := a.messageBadge(); got != 6 {
-		t.Fatalf("initial badge %d, want 6", got)
+	// NetEase's two comments win over the one row loaded so far.
+	if got := a.messageBadge(); got != 7 {
+		t.Fatalf("initial badge %d, want 7", got)
 	}
 
 	// Open the 评论 tab: 全部已读 must be present and click cleanly from there.

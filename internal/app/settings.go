@@ -97,6 +97,10 @@ type settings struct {
 	// NoticeRead is when each message-center notification category was
 	// last read, by its stable key.
 	NoticeRead map[string]int64 `json:"noticeRead,omitempty"`
+	// NoticeSeen is how many unread notifications NetEase still counted in
+	// a category when it was last read, by account and category: those
+	// stay quiet though NetEase never clears them.
+	NoticeSeen map[string]int `json:"noticeSeen,omitempty"`
 	// LocalTagsVersion records the one-time reread of legacy MP3 tags.
 	LocalTagsVersion int `json:"localTagsVersion,omitempty"`
 

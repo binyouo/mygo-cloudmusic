@@ -325,6 +325,12 @@ func drawBars(p *ui.Painter, r ui.Rect, st *barState, n int, color ui.Color, min
 // on a capsule that slides to the next as it changes. It reports whether
 // the user chose another.
 func segmented(c *ui.Context, selected *int, labels ...string) bool {
+	return segmentedDots(c, selected, nil, labels...)
+}
+
+// segmentedDots is segmented with an unread dot on the segments whose
+// count in badges, aligned with labels, isn't zero.
+func segmentedDots(c *ui.Context, selected *int, badges []int, labels ...string) bool {
 	t := c.Theme()
 	const height, inset, radius = 24, 2, 6
 	width := float32(0)
@@ -364,7 +370,13 @@ func segmented(c *ui.Context, selected *int, labels ...string) bool {
 			if seg.Pressed() && i != *selected {
 				seg.Background(divider)
 			}
-			seg.Children(func() { ui.Text(c, l).FontSize(13).TextColor(t.Text).SingleLine() })
+			seg.Children(func() {
+				ui.Text(c, l).FontSize(13).TextColor(t.Text).SingleLine()
+				if i < len(badges) && badges[i] > 0 {
+					ui.Box(c.Key("dot")).Absolute().Top(3).Right(4).Size(6, 6).Radius(3).
+						Background(ui.RGB(250, 80, 78)).IgnoreInput(true).Label(l + "有未读消息")
+				}
+			})
 		}
 	})
 	return *selected != before
