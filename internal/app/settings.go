@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 )
@@ -66,8 +67,12 @@ type settings struct {
 	HotComments bool `json:"hotComments"`
 	// Fog fills Now Playing's backdrop with fog of the cover's color,
 	// rising and swelling with the bass: an experiment the listener turns
-	// on.
+	// on, but for the platforms of fogByDefault.
 	Fog bool `json:"fog"`
+	// FogChosen says Fog is the listener's choice, or this platform's
+	// default (fogByDefault) already applied: versions up to 0.1.28 saved
+	// it off for everyone who had never seen the switch.
+	FogChosen bool `json:"fogChosen,omitempty"`
 	// The landscape player defaults to the same smoky backdrop as the desktop
 	// presentation. An override keeps that choice separate from portrait.
 	PhoneLandscapeFog *bool `json:"phoneLandscapeFog,omitempty"`
@@ -98,8 +103,12 @@ type settings struct {
 	path string // where they were loaded from, and are saved to
 }
 
+// fogByDefault is whether Now Playing's fog is on until the listener turns
+// it off.
+var fogByDefault = runtime.GOOS == "windows"
+
 func defaultSettings() settings {
-	return settings{AdaptiveMix: true, MotionArtwork: true, CoverTransition: true, LyricsBlur: true, WallpaperIdleSeconds: 120, MenuBarWidth: 180, NotchActivity: true, Quality: "exhigh", Appearance: "system", Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
+	return settings{Fog: fogByDefault, FogChosen: true, AdaptiveMix: true, MotionArtwork: true, CoverTransition: true, LyricsBlur: true, WallpaperIdleSeconds: 120, MenuBarWidth: 180, NotchActivity: true, Quality: "exhigh", Appearance: "system", Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
 }
 
 func (s settings) playingFog(phone, wide bool) bool {
@@ -172,7 +181,12 @@ func loadSettings() settings {
 
 func parseSettings(b []byte) settings {
 	s := defaultSettings()
+	s.FogChosen = false
 	json.Unmarshal(b, &s)
+	if !s.FogChosen {
+		s.Fog = s.Fog || fogByDefault
+		s.FogChosen = true
+	}
 	// Retired fixed-duration choices become AutoMix. Preserve explicit gapless,
 	// including preferences saved before adaptiveMix was introduced.
 	var previous struct {
