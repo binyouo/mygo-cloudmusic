@@ -4,26 +4,44 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Event is something posted to an account's feed: words, pictures, and
 // maybe what it shares.
 type Event struct {
-	ID       int64  `json:"id"`
-	ThreadID string `json:"threadId"`  // the thread NetEase likes and comments it by
-	Time     int64  `json:"eventTime"` // Unix milliseconds
-	User     User   `json:"user"`
-	Liked    bool   `json:"liked"` // by the listener signed in
-	Pictures []struct {
-		SquareURL string `json:"squareUrl"`
-	} `json:"pics"`
-	Info struct {
+	ID       int64          `json:"id"`
+	ThreadID string         `json:"threadId"`  // the thread NetEase likes and comments it by
+	Time     int64          `json:"eventTime"` // Unix milliseconds
+	User     User           `json:"user"`
+	Liked    bool           `json:"liked"` // by the listener signed in
+	Pictures []EventPicture `json:"pics"`
+	Info     struct {
 		LikedCount   int  `json:"likedCount"`
 		CommentCount int  `json:"commentCount"`
 		ShareCount   int  `json:"shareCount"`
 		Liked        bool `json:"liked"`
 	} `json:"info"`
 	Content EventContent `json:"-"`
+}
+
+// EventPicture is a picture of an event: cropped to a square for its
+// grid, and whole, as it was posted.
+type EventPicture struct {
+	SquareURL string `json:"squareUrl"`
+	OriginURL string `json:"originUrl"`
+	Width     int    `json:"width"` // of the whole picture, 0 if unsaid
+	Height    int    `json:"height"`
+}
+
+// Whole returns the address of the picture uncropped, or of the square
+// where the event has no other.
+func (p EventPicture) Whole() string {
+	if p.OriginURL == "" {
+		return Sized(p.SquareURL, 1200)
+	}
+	// No size: asked for one, the CDN crops the picture to it.
+	return strings.Replace(p.OriginURL, "http://", "https://", 1)
 }
 
 // EventContent is what an event says and shares.
