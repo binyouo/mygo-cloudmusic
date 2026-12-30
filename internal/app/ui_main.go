@@ -285,8 +285,8 @@ func (a *app) load(r route) {
 			if !a.msgPage.loaded {
 				a.loadConversations(false)
 			}
-		} else if st := a.noticeStateFor(r.section); !st.page.loaded {
-			a.loadNotifications(r.section, false)
+		} else {
+			a.openNotices(r.section)
 		}
 	case pageRelations:
 		key := relationKey{uid: r.id, kind: r.relation}
@@ -364,7 +364,7 @@ func (a *app) sidebar(c *ui.Context) {
 			navEntry{iconNote, "本地音乐", route{page: pageLocal}, 0},
 			navEntry{iconPodcast, "播客", route{page: pagePodcasts}, 0},
 			navEntry{iconFeed, "动态", route{page: pageFeed}, 0},
-			navEntry{iconMail, "消息", route{page: pageMessages}, a.messageBadge()},
+			navEntry{iconMail, "消息", a.messagesEntry(), a.messageBadge()},
 		)
 		if a.searched.query != "" {
 			nav = append(nav, navEntry{iconSearch, "搜索结果", a.searched, 0})
