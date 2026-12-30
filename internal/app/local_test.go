@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -222,7 +221,7 @@ func TestRefreshKeepsExistingLocalArtwork(t *testing.T) {
 	if err := os.WriteFile(source, audio, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cover := (&url.URL{Scheme: "file", Path: art}).String()
+	cover := netease.FileURL(art)
 	old := netease.Track{ID: -21, LocalPath: source, Album: netease.Album{Name: "专辑", PicURL: cover}}
 	result := readLocalImports([]string{source}, []netease.Track{old}, filepath.Join(dir, "local-artwork"), localImportOptions{})
 	if len(result.failures) != 0 || len(result.tracks) != 1 || result.tracks[0].Album.PicURL != cover {
