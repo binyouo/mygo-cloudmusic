@@ -448,7 +448,12 @@ func (a *app) backdropOver(p *ui.Painter, win, band ui.Rect, alpha func(t float3
 	canvasBase := coverSrc(bd.canvas.Bitmap(), win)
 	csx, csy := canvasBase.W/win.W, canvasBase.H/win.H
 	// Its song's fading in over the song before's, as the backdrop.
-	before, _ := a.backdropBeforeAlpha(p.Now())
+	before, mixing := a.backdropBeforeAlpha(p.Now())
+	if before > 0 && (!mixing || a.pl.Playing()) {
+		// Repaint with the backdrop until it has faded in: paused, nothing
+		// else would, and the strip would stay the backdrop before's.
+		p.AnimationFrame()
+	}
 	var beforeBase ui.Rect
 	var bsx, bsy float32
 	if before > 0 && bd.before != nil {
