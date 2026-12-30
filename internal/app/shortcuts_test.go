@@ -88,6 +88,9 @@ func TestPreviousKeyboardShortcut(t *testing.T) {
 
 // Recording a shortcut changes playback, persists it, and Escape leaves it unchanged.
 func TestRecordPlaybackShortcut(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS shortcut settings")
+	}
 	register, unregister := registerGlobalShortcut, unregisterGlobalShortcut
 	defer func() { registerGlobalShortcut, unregisterGlobalShortcut = register, unregister }()
 	registerGlobalShortcut = func(string, func()) error { return nil }
