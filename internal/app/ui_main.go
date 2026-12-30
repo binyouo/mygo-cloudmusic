@@ -117,6 +117,7 @@ func (a *app) view(c *ui.Context) {
 		a.loginDialog(c)
 		a.playlistNameDialog(c)
 		a.deletePlaylistDialog(c)
+		a.photoDialog(c)
 		if a.toast != "" {
 			c.Toast(a.toast)
 			a.toast = ""
@@ -191,6 +192,7 @@ func (a *app) open(r route) {
 
 // show shows the page of r.
 func (a *app) show(r route) {
+	a.photos.open = false
 	if a.sorting.on && (r.page != pagePlaylist || r.id != a.sorting.pid) {
 		a.leaveSorting()
 	}

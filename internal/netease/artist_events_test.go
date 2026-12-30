@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -38,5 +39,20 @@ func TestEventThreadAndLikedDecode(t *testing.T) {
 	}
 	if events[0].ThreadID != "A_EV_2_123_77" || !events[0].Liked {
 		t.Fatalf("event thread %+v", events[0])
+	}
+}
+
+// A picture opens whole from its origin over https, or from its square
+// where the event gives no other.
+func TestEventPictureWhole(t *testing.T) {
+	var e Event
+	if err := json.Unmarshal([]byte(`{"pics":[{"squareUrl":"http://p1/s.jpg","originUrl":"http://p1/o.jpg","width":1200,"height":900},{"squareUrl":"http://p1/s2.jpg"}]}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Pictures[0]; got.Whole() != "https://p1/o.jpg" || got.Width != 1200 || got.Height != 900 {
+		t.Fatalf("whole %q of %+v", got.Whole(), got)
+	}
+	if got := e.Pictures[1].Whole(); got != "https://p1/s2.jpg?param=1200y1200" {
+		t.Fatalf("fallback %q", got)
 	}
 }

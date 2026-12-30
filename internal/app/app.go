@@ -344,6 +344,7 @@ type app struct {
 	feedEvents []netease.Event
 	feedPage   paged
 	feedBefore int64
+	photos     photoViewer // an event's pictures, open over the desktop window
 
 	// 私信: the inbox's conversations, each open thread's slice of it,
 	// the badge's poll and the composer's field. The other message-center
