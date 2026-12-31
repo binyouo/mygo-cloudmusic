@@ -50,10 +50,9 @@ func (a *app) messageTabs(c *ui.Context) {
 }
 
 // messageSectionBadges returns unread counts aligned with messageCategoryLabels
-// ([私信, 评论, @我, 通知]) so the segmented tabs can show per-tab dots.
+// ([私信, 评论, @我, 通知]) so the segmented tabs can show per-tab dots; 私信 never has one.
 func (a *app) messageSectionBadges() []int {
 	badges := make([]int, 4)
-	badges[messagePrivate] = a.msgBadge()
 	for _, section := range noticeSections {
 		badges[section] = a.noticeBadge(section)
 	}
@@ -127,8 +126,7 @@ func (a *app) inboxRefreshButton(c *ui.Context) {
 }
 
 // inboxPage is the list of conversations, newest first as NetEase sends
-// them: each row the peer's avatar, name, what the last message said and
-// a red unread dot.
+// them: each row the peer's avatar, name and what the last message said.
 func (a *app) inboxPage(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
@@ -429,11 +427,7 @@ func (a *app) conversationRow(c *ui.Context, cv *netease.Conversation) {
 		})
 		ui.Column(c).AlignItems(ui.End).Justify(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, msgTime(cv.LastTime, c.Now())).FontSize(11).TextColor(p.faint).SingleLine()
-			if n := a.conversationUnread(cv); n > 0 {
-				ui.Box(c).Height(16).Center().Children(func() { unreadDot(c) })
-			} else {
-				ui.Box(c).Height(16)
-			}
+			ui.Box(c).Height(16) // the time sits level with the name
 		})
 	})
 	if b.Clicked() {

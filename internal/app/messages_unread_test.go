@@ -61,8 +61,7 @@ func TestNoticeCountStaysReadUntilMoreArrive(t *testing.T) {
 	}
 }
 
-// The entry opens the category its badge is about, whose tab wears a dot,
-// and a private message comes first.
+// The entry opens the category its badge is about, whose tab wears a dot.
 func TestMessagesEntryLeadsToUnread(t *testing.T) {
 	defer stubMessages(nil)()
 	a := newMessageApp()
@@ -82,9 +81,43 @@ func TestMessagesEntryLeadsToUnread(t *testing.T) {
 	if _, ok := tt.Find("评论有未读消息"); ok {
 		t.Fatal("the 评论 tab has a dot with nothing unread")
 	}
-	a.msgConvs = []netease.Conversation{{Peer: netease.User{UserID: 7}, LastTime: 100, Unread: 1}}
-	if r := a.messagesEntry(); r.section != messagePrivate {
-		t.Fatalf("the entry leads to %+v past a private message", r)
+}
+
+// An unread private message puts no badge on the entry and no dot on its
+// tab or its row, on the desktop or the phone, and still opens.
+func TestPrivateMessagesStayQuiet(t *testing.T) {
+	defer stubMessages(nil)()
+	for _, phone := range []bool{false, true} {
+		a := newMessageApp()
+		a.phone = phone
+		a.msgConvs = []netease.Conversation{{
+			Peer: netease.User{UserID: 7, Nickname: "乐迷"}, Last: netease.MessageContent{Text: "在吗"},
+			LastTime: 100, Unread: 3,
+		}}
+		a.applyMessageCounts(netease.MessageCount{Private: 3})
+		if got := a.messageBadge(); got != 0 {
+			t.Fatalf("badge %d for private messages", got)
+		}
+		a.open(a.messagesEntry())
+		w := 1200
+		if phone {
+			w = 390
+		}
+		tt := ui.NewTester(a.view, w, 844)
+		tt.Frame()
+		for _, label := range []string{"有未读消息", "私信有未读消息"} {
+			if _, ok := tt.Find(label); ok {
+				t.Fatalf("phone %v: %s", phone, label)
+			}
+		}
+		if phone {
+			tapPhone(t, tt, "乐迷")
+		} else if err := tt.Click("乐迷"); err != nil {
+			t.Fatal(err)
+		}
+		if a.route.id != 7 {
+			t.Fatalf("phone %v: the conversation opened %+v", phone, a.route)
+		}
 	}
 }
 
@@ -143,8 +176,7 @@ func TestReopenedThreadFetchesNewMessages(t *testing.T) {
 	}
 }
 
-// Refreshing keeps the pages scrolled in, in the inbox and a category, and
-// a conversation the listener answered elsewhere isn't unread.
+// Refreshing keeps the pages scrolled in, in the inbox and a category.
 func TestRefreshKeepsLoadedPages(t *testing.T) {
 	a := newMessageApp()
 	conv := func(uid, at int64, unread int) netease.Conversation {
@@ -156,14 +188,6 @@ func TestRefreshKeepsLoadedPages(t *testing.T) {
 	if len(a.msgConvs) != 4 || a.msgConvs[0].Peer.UserID != 4 || a.msgPage.more {
 		t.Fatalf("inbox %+v more %v", a.msgConvs, a.msgPage.more)
 	}
-	if got := a.msgBadge(); got != 2 {
-		t.Fatalf("badge %d", got)
-	}
-	a.msgConvs[0].LastFromMe = true
-	if got := a.msgBadge(); got != 1 {
-		t.Fatalf("badge %d with an answered conversation", got)
-	}
-
 	st := a.noticeStateFor(messageComments)
 	st.page.loaded, st.before = true, 100
 	st.items = []netease.Notification{{ID: 2, Time: 200}, {ID: 1, Time: 100}}
