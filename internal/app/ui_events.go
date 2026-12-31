@@ -97,7 +97,18 @@ func (a *app) event(c *ui.Context, e *netease.Event) {
 			} else {
 				grid.Children(func() {
 					for i, pic := range e.Pictures {
-						ui.Box(c.Key(i)).AspectRatio(1).Children(func() { a.coverFill(c, pic.SquareURL, 400, 8) })
+						thumb := ui.ButtonBase(c.Key(i)).AspectRatio(1).Radius(8).FocusRing(false).
+							Label(fmt.Sprintf("动态图片 %d", i+1))
+						hovered := thumb.Hovered()
+						thumb.Children(func() {
+							a.coverFill(c, pic.SquareURL, 400, 8)
+							if hovered {
+								ui.Box(c.Key("shade")).Fill().Radius(8).PassThrough().Background(ui.RGBA(0, 0, 0, 0.14))
+							}
+						})
+						if thumb.Clicked() {
+							a.photos = photoViewer{open: true, pics: e.Pictures, index: i}
+						}
 					}
 				})
 			}

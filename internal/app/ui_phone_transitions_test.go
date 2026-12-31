@@ -509,9 +509,7 @@ func TestPhonePhotoGallerySharedThumbReturn(t *testing.T) {
 	}
 	ev.Content.Msg = "演出现场返图"
 	for _, u := range []string{"pic-1", "pic-2", "pic-3"} {
-		ev.Pictures = append(ev.Pictures, struct {
-			SquareURL string `json:"squareUrl"`
-		}{SquareURL: u})
+		ev.Pictures = append(ev.Pictures, netease.EventPicture{SquareURL: u})
 	}
 	a.feedEvents = []netease.Event{ev}
 	a.feedPage = paged{loaded: true}
