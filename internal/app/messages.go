@@ -11,8 +11,8 @@ import (
 )
 
 // The listener's private messages (私信): the inbox's conversation list,
-// an open thread's history, and the unread badge on its entries. Swapped
-// out in tests.
+// an open thread's history. They wait quietly: no badge or dot tells of
+// them. Swapped out in tests.
 var (
 	msgConversations = netease.Conversations
 	msgHistory       = netease.MessageHistory
@@ -44,16 +44,6 @@ type msgThread struct {
 	focused bool // the composer took the desktop's focus once
 }
 
-// messageUnread returns how much of a conversation is unread: NetEase's
-// count, gone once the thread has been read past its last message or the
-// listener answered it, from here or from another device.
-func (a *app) conversationUnread(cv *netease.Conversation) int {
-	if cv.LastFromMe || cv.LastTime <= a.settings.MsgRead[cv.Peer.UserID] {
-		return 0
-	}
-	return cv.Unread
-}
-
 // promotionConversation reports whether a conversation is an artist or
 // official account's release push rather than a listener's private message.
 // NetEase marks normal listeners as userType zero; artists are 4 and other
@@ -74,18 +64,6 @@ func visibleConversations(convs []netease.Conversation) []netease.Conversation {
 		}
 	}
 	return visible
-}
-
-// msgBadge is the total the private-message entries badge, without the
-// release pushes the inbox hides.
-func (a *app) msgBadge() int {
-	total := 0
-	for i := range a.msgConvs {
-		if !promotionConversation(&a.msgConvs[i]) {
-			total += a.conversationUnread(&a.msgConvs[i])
-		}
-	}
-	return total
 }
 
 // applyThreadRead forgets the conversation's unread at newest: it stays
@@ -949,28 +927,25 @@ func (a *app) noticeBadge(section messageSection) int {
 }
 
 // messageBadge is the total unread count of the message-center entry: the
-// sum of what its tabs mark, so a badge always leads to a dot.
+// sum of what its tabs mark, so a badge always leads to a dot. Private
+// messages stay out of it, as the listener wants no word of them.
 func (a *app) messageBadge() int {
-	total := a.msgBadge()
+	total := 0
 	for _, section := range noticeSections {
 		total += a.noticeBadge(section)
 	}
 	return total
 }
 
-// messagesEntry is where the message-center entries lead: 私信, or the
-// first category with something unread when no private message is.
+// messagesEntry is where the message-center entries lead: the first
+// category with something unread, or 私信.
 func (a *app) messagesEntry() route {
-	r := route{page: pageMessages}
-	if a.msgBadge() == 0 {
-		for _, section := range noticeSections {
-			if a.noticeBadge(section) > 0 {
-				r.section = section
-				break
-			}
+	for _, section := range noticeSections {
+		if a.noticeBadge(section) > 0 {
+			return route{page: pageMessages, section: section}
 		}
 	}
-	return r
+	return route{page: pageMessages}
 }
 
 // clearSocial forgets the message center and social feeds, as signing out
