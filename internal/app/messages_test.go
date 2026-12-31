@@ -498,8 +498,8 @@ func TestInboxLoadsNextPageOnScroll(t *testing.T) {
 	}
 }
 
-// The message badge combines private-message unread counts with unread
-// rows already loaded in notification categories.
+// The message badge counts the unread rows loaded in notification
+// categories, and no private messages.
 func TestMessageCenterBadge(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -507,7 +507,7 @@ func TestMessageCenterBadge(t *testing.T) {
 	st := a.noticeStateFor(messageComments)
 	st.items = []netease.Notification{{ID: 1, Time: 100}, {ID: 2, Time: 200}, {ID: 3, Time: 300}}
 	a.settings.NoticeRead = map[string]int64{"comments": 200}
-	if got := a.messageBadge(); got != 3 {
+	if got := a.messageBadge(); got != 1 {
 		t.Fatalf("badge %d", got)
 	}
 }
@@ -703,9 +703,9 @@ func TestPhoneAccountDotIncludesNotices(t *testing.T) {
 }
 
 // Promotional release cards from artist or official accounts stay out of
-// the inbox and its unread badge; a normal listener sharing the same card
+// the inbox; a normal listener sharing the same card
 // is still a real private message.
-func TestPromotionalConversationsStayOutOfInboxAndBadge(t *testing.T) {
+func TestPromotionalConversationsStayOutOfInbox(t *testing.T) {
 	promo := netease.Conversation{
 		Peer:     netease.User{UserID: 7, Nickname: "歌手", UserType: 4},
 		Last:     netease.MessageContent{Title: "新歌", SongID: 42},
@@ -740,9 +740,6 @@ func TestPromotionalConversationsStayOutOfInboxAndBadge(t *testing.T) {
 	if len(visible) != 2 || visible[0].Peer.UserID != 8 || visible[1].Peer.UserID != 9 {
 		t.Fatalf("visible conversations %+v", visible)
 	}
-	if got := a.msgBadge(); got != 4 {
-		t.Fatalf("badge counted promotions: %d", got)
-	}
 }
 
 // When promotions filter a whole loaded page away, the inbox still asks
@@ -770,32 +767,6 @@ func TestInboxLoadsPastHiddenPromotionPage(t *testing.T) {
 	tt.Frame()
 	if got := wait(t, offsets, "the next inbox page"); got != 1 {
 		t.Fatalf("asked for offset %d", got)
-	}
-}
-
-// A conversation's unread affordance is a red dot rather than a count of
-// messages; the count lives on the entry that opens the center.
-func TestUnreadMessagesShowDotWithoutCount(t *testing.T) {
-	defer stubMessages(nil)()
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.phone = true
-	a.profile = &netease.Profile{UserID: 1, Nickname: "听友"}
-	a.msgPage.loaded = true
-	a.msgConvs = []netease.Conversation{{
-		Peer:     netease.User{UserID: 7, Nickname: "乐迷"},
-		Last:     netease.MessageContent{Text: "在吗"},
-		LastTime: 100,
-		Unread:   3,
-	}}
-	a.open(route{page: pageMessages})
-	tt := ui.NewTester(a.view, 390, 844)
-	tt.Frame()
-	if _, ok := tt.Find("有未读消息"); !ok {
-		t.Fatal("unread mail did not show its red dot")
-	}
-	if _, ok := tt.Find("3"); ok {
-		t.Fatal("the unread dot still tells how many messages wait")
 	}
 }
 
@@ -1033,6 +1004,7 @@ func TestReadAllClearsAllMessageCategories(t *testing.T) {
 	a.countsLoaded = true
 	a.noticeStateFor(messageComments).page.loaded = true
 	a.noticeStateFor(messageComments).items = []netease.Notification{{ID: 10, Kind: netease.NoticeComment, Time: 300}}
+	// NetEase's two comments win over the one row loaded so far.
 	if got := a.messageBadge(); got != 6 {
 		t.Fatalf("initial badge %d, want 6", got)
 	}

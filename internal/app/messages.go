@@ -11,8 +11,8 @@ import (
 )
 
 // The listener's private messages (私信): the inbox's conversation list,
-// an open thread's history, and the unread badge on its entries. Swapped
-// out in tests.
+// an open thread's history. They wait quietly: no badge or dot tells of
+// them. Swapped out in tests.
 var (
 	msgConversations = netease.Conversations
 	msgHistory       = netease.MessageHistory
@@ -44,15 +44,6 @@ type msgThread struct {
 	focused bool // the composer took the desktop's focus once
 }
 
-// messageUnread returns how much of a conversation is unread: NetEase's
-// count, gone once the thread has been read past its last message.
-func (a *app) conversationUnread(cv *netease.Conversation) int {
-	if cv.LastTime <= a.settings.MsgRead[cv.Peer.UserID] {
-		return 0
-	}
-	return cv.Unread
-}
-
 // promotionConversation reports whether a conversation is an artist or
 // official account's release push rather than a listener's private message.
 // NetEase marks normal listeners as userType zero; artists are 4 and other
@@ -73,18 +64,6 @@ func visibleConversations(convs []netease.Conversation) []netease.Conversation {
 		}
 	}
 	return visible
-}
-
-// msgBadge is the total the private-message entries badge, without the
-// release pushes the inbox hides.
-func (a *app) msgBadge() int {
-	total := 0
-	for i := range a.msgConvs {
-		if !promotionConversation(&a.msgConvs[i]) {
-			total += a.conversationUnread(&a.msgConvs[i])
-		}
-	}
-	return total
 }
 
 // applyThreadRead forgets the conversation's unread at newest: it stays
@@ -145,9 +124,15 @@ func (a *app) thread(uid int64) *msgThread {
 	return t
 }
 
-// openThread loads a conversation's history and marks it read.
+// openThread loads a conversation's history and marks it read. A thread
+// opened before asks for what arrived since, or its row's dot would go out
+// over messages the thread doesn't show.
 func (a *app) openThread(uid int64) {
-	a.loadThread(uid, false)
+	if a.thread(uid).page.loaded {
+		a.refreshThread(uid, true)
+	} else {
+		a.loadThread(uid, false)
+	}
 	a.markThreadRead(uid)
 }
 
@@ -218,17 +203,28 @@ func (a *app) applyThreadHistory(t *msgThread, uid int64, msgs []netease.ChatMes
 }
 
 // pollThread picks up messages that arrived while the thread is open.
-func (a *app) pollThread(uid int64) {
+func (a *app) pollThread(uid int64) { a.refreshThread(uid, false) }
+
+// refreshThread merges a loaded thread's newest messages into it. opened
+// has NetEase report the thread read, as opening it does.
+func (a *app) refreshThread(uid int64, opened bool) {
+	if a.profile == nil {
+		return
+	}
 	t := a.thread(uid)
 	if !t.page.loaded || t.page.loading {
 		return
+	}
+	limit, before := 20, int64(0)
+	if opened {
+		limit, before = msgPageSize, -1
 	}
 	t.page.loading = true
 	self, revision := a.profile.UserID, a.accountRevision
 	go func() {
 		// Latest page without a time: polling shows what arrived, it does
 		// not report the thread read the way opening it does.
-		msgs, _, err := msgHistory(self, uid, 20, 0)
+		msgs, more, err := msgHistory(self, uid, limit, before)
 		a.post(func() {
 			if revision != a.accountRevision {
 				return
@@ -237,29 +233,45 @@ func (a *app) pollThread(uid int64) {
 			if err != nil {
 				return
 			}
-			have := make(map[int64]bool, len(t.msgs))
-			mine := make(map[int64]bool, len(t.msgs))
-			for _, m := range t.msgs {
-				have[m.ID] = true
-				if m.FromMe {
-					mine[m.Time] = true
-				}
-			}
-			added := false
-			for i := len(msgs) - 1; i >= 0; i-- {
-				// An own message echoed back without its real ID is
-				// known by when it went instead.
-				if have[msgs[i].ID] || msgs[i].FromMe && mine[msgs[i].Time] || !msgShown(&msgs[i]) {
-					continue
-				}
-				t.msgs = append(t.msgs, msgs[i])
-				added = true
-			}
-			if added && a.route.page == pageMessages && a.route.id == uid {
-				a.markThreadRead(uid)
-			}
+			a.mergeThread(t, msgs, more, opened)
 		})
 	}()
+}
+
+// mergeThread adds a thread's newest page, newest first, to its messages.
+func (a *app) mergeThread(t *msgThread, msgs []netease.ChatMessage, more, opened bool) {
+	have := make(map[int64]bool, len(t.msgs))
+	mine := make(map[int64]bool, len(t.msgs))
+	for _, m := range t.msgs {
+		have[m.ID] = true
+		if m.FromMe {
+			mine[m.Time] = true
+		}
+	}
+	var added []netease.ChatMessage
+	met := false // the page reaches back to a message the thread has
+	for i := len(msgs) - 1; i >= 0; i-- {
+		// An own message echoed back without its real ID is
+		// known by when it went instead.
+		if have[msgs[i].ID] || msgs[i].FromMe && mine[msgs[i].Time] {
+			met = true
+		} else if msgShown(&msgs[i]) {
+			added = append(added, msgs[i])
+		}
+	}
+	if len(added) > 0 && !met && more {
+		// More arrived than a page holds: start over from the newest
+		// rather than leave a gap nothing would fill.
+		a.applyThreadHistory(t, t.uid, msgs, false, more)
+		return
+	}
+	t.msgs = append(t.msgs, added...)
+	if opened && len(added) > 0 {
+		t.list.ScrollToEnd()
+	}
+	if a.route.page == pageMessages && a.route.id == t.uid {
+		a.markThreadRead(t.uid)
+	}
 }
 
 // sendMessage sends the conversation's draft as a text message.
@@ -340,24 +352,53 @@ func (a *app) loadConversations(more bool) {
 				a.msgPage.err = "私信加载失败"
 				return
 			}
-			if more {
-				seen := make(map[int64]bool, len(a.msgConvs))
-				for i := range a.msgConvs {
-					seen[a.msgConvs[i].Peer.UserID] = true
-				}
-				for _, cv := range convs {
-					if !seen[cv.Peer.UserID] {
-						a.msgConvs = append(a.msgConvs, cv)
-					}
-				}
-			} else {
-				a.msgConvs = convs
-			}
-			a.msgPage.loaded = true
-			a.msgPage.more = hasMore && len(convs) > 0
-			a.msgFresh = time.Now()
+			a.applyConversations(convs, hasMore, more)
 		})
 	}()
+}
+
+// applyConversations takes a loaded page of the inbox: its next one for
+// more, or its first anew. A refresh keeps the pages after the first that
+// were scrolled in, so neither the list nor its unread count shrinks.
+func (a *app) applyConversations(convs []netease.Conversation, hasMore, more bool) {
+	if more {
+		seen := make(map[int64]bool, len(a.msgConvs))
+		for i := range a.msgConvs {
+			seen[a.msgConvs[i].Peer.UserID] = true
+		}
+		for _, cv := range convs {
+			if !seen[cv.Peer.UserID] {
+				a.msgConvs = append(a.msgConvs, cv)
+			}
+		}
+		a.msgPage.more = hasMore && len(convs) > 0
+	} else {
+		kept := []netease.Conversation(nil)
+		if hasMore && len(convs) > 0 {
+			seen := make(map[int64]bool, len(convs))
+			for i := range convs {
+				seen[convs[i].Peer.UserID] = true
+			}
+			met := false // the new page reaches the ones loaded before
+			for _, cv := range a.msgConvs {
+				if seen[cv.Peer.UserID] {
+					met = true
+				} else if cv.LastTime <= convs[len(convs)-1].LastTime {
+					// A newer one the page left out is gone from the inbox.
+					kept = append(kept, cv)
+				}
+			}
+			if !met {
+				kept = nil
+			}
+		}
+		a.msgConvs = append(append([]netease.Conversation(nil), convs...), kept...)
+		if len(kept) == 0 {
+			a.msgPage.more = hasMore && len(convs) > 0
+		}
+	}
+	a.msgPage.loaded = true
+	a.msgFresh = time.Now()
 }
 
 // unreadConversationPages walks the whole inbox and returns every
@@ -424,9 +465,8 @@ func (a *app) readAllMessages() {
 		}
 		// Reading each notification category's first page clears its
 		// server-side unread count and refreshes its rows locally.
-		sections := []messageSection{messageComments, messageMentions, messageNotices}
-		notices := make([]noticePageResult, 0, len(sections))
-		for _, sec := range sections {
+		notices := make([]noticePageResult, 0, len(noticeSections))
+		for _, sec := range noticeSections {
 			var res noticePageResult
 			res.section = sec
 			switch sec {
@@ -468,24 +508,7 @@ func (a *app) applyReadAllNotices(results []noticePageResult) int {
 		if res.err != nil {
 			continue
 		}
-		hadUnread := a.noticeUnread(res.section) > 0
-		switch res.section {
-		case messageComments:
-			if a.countsLoaded && a.msgCounts.Comments > 0 {
-				hadUnread = true
-			}
-			a.msgCounts.Comments = 0
-		case messageMentions:
-			if a.countsLoaded && a.msgCounts.Mentions > 0 {
-				hadUnread = true
-			}
-			a.msgCounts.Mentions = 0
-		case messageNotices:
-			if a.countsLoaded && a.msgCounts.Notices > 0 {
-				hadUnread = true
-			}
-			a.msgCounts.Notices = 0
-		}
+		hadUnread := a.noticeBadge(res.section) > 0
 		st := a.noticeStateFor(res.section)
 		st.items = append([]netease.Notification(nil), res.items...)
 		st.page.loaded = true
@@ -500,6 +523,8 @@ func (a *app) applyReadAllNotices(results []noticePageResult) int {
 			hadUnread = true
 		}
 		a.markNoticesRead(res.section)
+		a.markCountSeen(res.section)
+		st.freshAfter = 0
 		if hadUnread {
 			cleared++
 		}
@@ -548,9 +573,9 @@ func (a *app) refreshMessages() {
 }
 
 // reloadMessages refreshes the counts and whatever the message center
-// shows: a category's page, the inbox, or nothing beyond the counts for
-// an open thread. The heading's refresh button asks it directly, past
-// refreshMessages' quiet window.
+// shows: a category's page, or the inbox and the open thread. The
+// heading's refresh button asks it directly, past refreshMessages' quiet
+// window.
 func (a *app) reloadMessages() {
 	a.loadMessageCounts()
 	if a.route.page == pageMessages && a.route.id == 0 && a.route.section != messagePrivate {
@@ -558,6 +583,9 @@ func (a *app) reloadMessages() {
 		return
 	}
 	a.loadConversations(false)
+	if a.route.page == pageMessages && a.route.id != 0 {
+		a.pollThread(a.route.id)
+	}
 }
 
 // clearMessages forgets the inbox and its threads, as signing out does.
@@ -580,15 +608,7 @@ func (a *app) watchMessages() {
 			}
 			awake := a.phone && !a.phoneSuspended || a.win.IsFocused() || a.wallpaper.active
 			if a.profile != nil && awake {
-				a.loadMessageCounts()
-				if a.route.page == pageMessages && a.route.id == 0 && a.route.section != messagePrivate {
-					a.loadNotifications(a.route.section, false)
-				} else {
-					a.loadConversations(false)
-				}
-				if a.route.page == pageMessages && a.route.id != 0 {
-					a.pollThread(a.route.id)
-				}
+				a.reloadMessages()
 			}
 			a.watchMessages()
 		})
@@ -605,6 +625,9 @@ const (
 	messageMentions
 	messageNotices
 )
+
+// noticeSections are the message center's categories besides 私信.
+var noticeSections = [...]messageSection{messageComments, messageMentions, messageNotices}
 
 func (s messageSection) key() string {
 	switch s {
@@ -631,6 +654,14 @@ type noticeState struct {
 	page   paged
 	before int64
 	scroll ui.ScrollState
+	// freshAfter is the category's read mark from before this visit: rows
+	// newer than it keep a dot, so the listener finds what the tab's dot
+	// was about. Zero dots nothing.
+	freshAfter int64
+}
+
+func (st *noticeState) isFresh(n *netease.Notification) bool {
+	return st.freshAfter != 0 && n.Time > st.freshAfter
 }
 
 func (a *app) noticeStateFor(section messageSection) *noticeState {
@@ -683,31 +714,84 @@ func (a *app) loadNotifications(section messageSection, more bool) {
 				st.page.err = "消息加载失败"
 				return
 			}
-			if more {
-				seen := make(map[string]bool, len(st.items)+len(items))
-				for _, n := range st.items {
-					seen[noticeKey(n)] = true
-				}
-				for _, n := range items {
-					if !seen[noticeKey(n)] {
-						seen[noticeKey(n)] = true
-						st.items = append(st.items, n)
-					}
-				}
-			} else {
-				st.items = append([]netease.Notification(nil), items...)
-			}
-			st.page.loaded, st.page.more = true, hasMore && len(items) > 0
-			if last != 0 {
-				st.before = last
-			} else if len(st.items) > 0 {
-				st.before = st.items[len(st.items)-1].Time
-			}
-			if a.route.page == pageMessages && a.route.id == 0 && a.route.section == section {
-				a.markNoticesRead(section)
-			}
+			a.applyNotifications(section, items, last, hasMore, more)
 		})
 	}()
+}
+
+// applyNotifications takes a loaded page of a category: its next one for
+// more, or its first anew, which keeps the older rows scrolled in.
+func (a *app) applyNotifications(section messageSection, items []netease.Notification, last int64, hasMore, more bool) {
+	st := a.noticeStateFor(section)
+	seen := make(map[string]bool, len(st.items)+len(items))
+	merged := make([]netease.Notification, 0, len(st.items)+len(items))
+	add := func(rows []netease.Notification) {
+		for _, n := range rows {
+			if key := noticeKey(n); !seen[key] {
+				seen[key] = true
+				merged = append(merged, n)
+			}
+		}
+	}
+	kept := false // whether rows past a refreshed first page stay
+	if more {
+		add(st.items)
+		add(items)
+	} else {
+		add(items)
+		if hasMore && len(items) > 0 {
+			met := false // the new page reaches the rows loaded before
+			var older []netease.Notification
+			for _, n := range st.items {
+				if seen[noticeKey(n)] {
+					met = true
+				} else if n.Time <= items[len(items)-1].Time {
+					older = append(older, n)
+				}
+			}
+			if met && len(older) > 0 {
+				kept = true
+				add(older)
+			}
+		}
+	}
+	st.items = merged
+	st.page.loaded = true
+	// With older rows kept, the cursor after them still stands.
+	if !kept {
+		st.page.more = hasMore && len(items) > 0
+		if last != 0 {
+			st.before = last
+		} else if len(st.items) > 0 {
+			st.before = st.items[len(st.items)-1].Time
+		}
+	}
+	if a.showsNotices(section) {
+		a.markNoticesRead(section)
+		if a.markCountSeen(section) {
+			// Reading the page may have cleared NetEase's count: learn it
+			// now, before something new hides under the old one.
+			a.loadMessageCounts()
+		}
+	}
+}
+
+// showsNotices reports whether section is the category on screen.
+func (a *app) showsNotices(section messageSection) bool {
+	return a.route.page == pageMessages && a.route.id == 0 && a.route.section == section
+}
+
+// openNotices shows a category: what it has loaded is read at once, and
+// it loads where nothing has or NetEase counts more than it shows.
+func (a *app) openNotices(section messageSection) {
+	st := a.noticeStateFor(section)
+	st.freshAfter = a.settings.NoticeRead[section.key()]
+	if st.page.loaded {
+		a.markNoticesRead(section)
+	}
+	if !st.page.loaded || a.noticeBadge(section) > 0 {
+		a.loadNotifications(section, false)
+	}
 }
 
 func noticeKey(n netease.Notification) string {
@@ -764,26 +848,104 @@ func (a *app) loadMessageCounts() {
 			}
 			a.countsLoading = false
 			if err == nil {
-				a.msgCounts, a.countsLoaded = counts, true
+				a.applyMessageCounts(counts)
 			}
 		})
 	}()
 }
 
-// messageBadge is the total unread count of the message-center entry.
-func (a *app) messageBadge() int {
-	total := a.msgBadge()
-	server := []int{a.msgCounts.Comments, a.msgCounts.Mentions, a.msgCounts.Notices}
-	for i, section := range []messageSection{messageComments, messageMentions, messageNotices} {
-		unread := a.noticeUnread(section)
-		// Before a category has loaded, the server's count is all there is;
-		// after it has, its local read mark is the quieter and fresher one.
-		if a.countsLoaded && !a.noticeStateFor(section).page.loaded {
-			unread = server[i]
+// applyMessageCounts takes NetEase's counts. One that fell below what was
+// seen has been cleared since, and counts up from there.
+func (a *app) applyMessageCounts(counts netease.MessageCount) {
+	a.msgCounts, a.countsLoaded = counts, true
+	changed := false
+	for _, section := range noticeSections {
+		key := a.noticeSeenKey(section)
+		if n := a.serverNotices(section); n < a.settings.NoticeSeen[key] {
+			a.settings.NoticeSeen[key] = n
+			changed = true
 		}
-		total += unread
+		// The category on screen has just shown what is counted.
+		if st := a.noticeStateFor(section); a.showsNotices(section) && st.page.loaded && !st.page.loading && st.page.err == "" {
+			a.markCountSeen(section)
+		}
+	}
+	if changed {
+		a.settings.save()
+	}
+}
+
+// serverNotices is NetEase's unread count of a category.
+func (a *app) serverNotices(section messageSection) int {
+	switch section {
+	case messageComments:
+		return a.msgCounts.Comments
+	case messageMentions:
+		return a.msgCounts.Mentions
+	case messageNotices:
+		return a.msgCounts.Notices
+	}
+	return 0
+}
+
+// noticeSeenKey is a category's key in NoticeSeen, for this account.
+func (a *app) noticeSeenKey(section messageSection) string {
+	var uid int64
+	if a.profile != nil {
+		uid = a.profile.UserID
+	}
+	return fmt.Sprint(uid, "/", section.key())
+}
+
+// markCountSeen quiets NetEase's present count of a category, which may
+// outlive its reading, and reports whether that changed anything.
+func (a *app) markCountSeen(section messageSection) bool {
+	key, n := a.noticeSeenKey(section), a.serverNotices(section)
+	if !a.countsLoaded || a.settings.NoticeSeen[key] == n {
+		return false
+	}
+	if a.settings.NoticeSeen == nil {
+		a.settings.NoticeSeen = map[string]int{}
+	}
+	a.settings.NoticeSeen[key] = n
+	a.settings.save()
+	return true
+}
+
+// noticeBadge is how much of a category is unread: what NetEase counts
+// past what was seen, or the loaded rows newer than the read mark.
+func (a *app) noticeBadge(section messageSection) int {
+	local := a.noticeUnread(section)
+	if !a.countsLoaded {
+		return local
+	}
+	if a.settings.NoticeRead[section.key()] == 0 {
+		// Never read here, every row would count, however old.
+		local = 0
+	}
+	return max(local, a.serverNotices(section)-a.settings.NoticeSeen[a.noticeSeenKey(section)])
+}
+
+// messageBadge is the total unread count of the message-center entry: the
+// sum of what its tabs mark, so a badge always leads to a dot. Private
+// messages stay out of it, as the listener wants no word of them.
+func (a *app) messageBadge() int {
+	total := 0
+	for _, section := range noticeSections {
+		total += a.noticeBadge(section)
 	}
 	return total
+}
+
+// messagesEntry is where the message-center entries lead: the first
+// category with something unread, or 私信.
+func (a *app) messagesEntry() route {
+	for _, section := range noticeSections {
+		if a.noticeBadge(section) > 0 {
+			return route{page: pageMessages, section: section}
+		}
+	}
+	return route{page: pageMessages}
 }
 
 // clearSocial forgets the message center and social feeds, as signing out

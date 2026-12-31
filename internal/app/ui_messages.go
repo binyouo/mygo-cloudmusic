@@ -42,7 +42,7 @@ func (a *app) messageTabs(c *ui.Context) {
 	if a.phone {
 		changed = a.phoneSegmented(c.Key("message-tabs"), &selected, labels)
 	} else {
-		changed = segmented(c.Key("message-tabs"), &selected, labels...)
+		changed = segmentedDots(c.Key("message-tabs"), &selected, a.messageSectionBadges(), labels...)
 	}
 	if changed {
 		a.show(route{page: pageMessages, section: messageSection(selected)})
@@ -50,17 +50,11 @@ func (a *app) messageTabs(c *ui.Context) {
 }
 
 // messageSectionBadges returns unread counts aligned with messageCategoryLabels
-// ([私信, 评论, @我, 通知]) so native iOS segmented tabs can show per-tab dots.
+// ([私信, 评论, @我, 通知]) so the segmented tabs can show per-tab dots; 私信 never has one.
 func (a *app) messageSectionBadges() []int {
 	badges := make([]int, 4)
-	badges[0] = a.msgBadge()
-	server := []int{a.msgCounts.Comments, a.msgCounts.Mentions, a.msgCounts.Notices}
-	for i, section := range []messageSection{messageComments, messageMentions, messageNotices} {
-		unread := a.noticeUnread(section)
-		if a.countsLoaded && !a.noticeStateFor(section).page.loaded {
-			unread = server[i]
-		}
-		badges[i+1] = unread
+	for _, section := range noticeSections {
+		badges[section] = a.noticeBadge(section)
 	}
 	return badges
 }
@@ -132,8 +126,7 @@ func (a *app) inboxRefreshButton(c *ui.Context) {
 }
 
 // inboxPage is the list of conversations, newest first as NetEase sends
-// them: each row the peer's avatar, name, what the last message said and
-// a red unread dot.
+// them: each row the peer's avatar, name and what the last message said.
 func (a *app) inboxPage(c *ui.Context) {
 	p := a.pal
 	top, bottom := a.insets(c)
@@ -296,7 +289,7 @@ func (a *app) noticesPage(c *ui.Context, section messageSection) {
 					a.pageFoot(c, &st.page, func() { a.loadNotifications(section, true) })
 				})
 			default:
-				a.noticeRow(c, &items[i-1])
+				a.noticeRow(c, &items[i-1], st.isFresh(&items[i-1]))
 			}
 		}).Grow(1).TrackScroll(scroll).Padding(top+pageGap, pad, bottom+32, pad).ScrollbarInsets(top, 0, bottom, 0)
 		if a.phone {
@@ -309,8 +302,9 @@ func (a *app) noticesPage(c *ui.Context, section messageSection) {
 }
 
 // noticeRow is one message-center notification. The row opens what the
-// notice points at, or whoever acted when it names nothing else.
-func (a *app) noticeRow(c *ui.Context, n *netease.Notification) {
+// notice points at, or whoever acted when it names nothing else. fresh
+// puts the unread dot on it.
+func (a *app) noticeRow(c *ui.Context, n *netease.Notification, fresh bool) {
 	p := a.pal
 	name := n.User.Nickname
 	if name == "" {
@@ -356,7 +350,12 @@ func (a *app) noticeRow(c *ui.Context, n *netease.Notification) {
 				ui.Text(c, sub).FontSize(12).TextColor(p.muted).SingleLine()
 			}
 		})
-		ui.Text(c, msgTime(n.Time, c.Now())).FontSize(11).TextColor(p.faint).SingleLine().AlignSelf(ui.Start).Padding(2, 0, 0, 0)
+		ui.Column(c).AlignSelf(ui.Start).AlignItems(ui.End).Gap(8).Padding(2, 0, 0, 0).Children(func() {
+			ui.Text(c, msgTime(n.Time, c.Now())).FontSize(11).TextColor(p.faint).SingleLine()
+			if fresh {
+				unreadDot(c)
+			}
+		})
 	})
 	if b.Clicked() {
 		a.openNotification(n)
@@ -428,11 +427,7 @@ func (a *app) conversationRow(c *ui.Context, cv *netease.Conversation) {
 		})
 		ui.Column(c).AlignItems(ui.End).Justify(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, msgTime(cv.LastTime, c.Now())).FontSize(11).TextColor(p.faint).SingleLine()
-			if n := a.conversationUnread(cv); n > 0 {
-				ui.Box(c).Height(16).Center().Children(func() { unreadDot(c) })
-			} else {
-				ui.Box(c).Height(16)
-			}
+			ui.Box(c).Height(16) // the time sits level with the name
 		})
 	})
 	if b.Clicked() {

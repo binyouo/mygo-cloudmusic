@@ -88,7 +88,7 @@ func (a *app) phoneInboxButton(c *ui.Context) {
 				a.openLogin()
 				return
 			}
-			a.open(route{page: pageMessages})
+			a.open(a.messagesEntry())
 		})
 		if badge > 0 {
 			text := "99+"

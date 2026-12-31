@@ -196,7 +196,7 @@ func (a *app) handleChromeEvent(ev phonechrome.Event) {
 		if a.profile == nil {
 			a.openLogin()
 		} else {
-			a.open(route{page: pageMessages})
+			a.open(a.messagesEntry())
 		}
 	case "drawerSettingChanged":
 		a.applyDrawerSetting(ev)
