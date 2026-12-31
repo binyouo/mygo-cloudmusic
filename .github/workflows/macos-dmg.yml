@@ -1,0 +1,48 @@
+name: macOS DMG (temporary)
+on:
+  push:
+    branches: [claude/project-thread-x6mq65]
+permissions:
+  contents: write
+jobs:
+  dmg:
+    runs-on: macos-26
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: Use the release's tag once there is one
+        run: |
+          git fetch -q --tags origin
+          v="v$(jq -r .version mygo.json)"; echo "V=$v" >> "$GITHUB_ENV"
+          if git rev-parse -q --verify "refs/tags/$v"; then git checkout -q "$v"; echo RELEASE=1 >> "$GITHUB_ENV"; fi
+          git log --oneline -1
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - run: go tool mygo build -platform darwin/universal
+      - name: Check it against the last release
+        run: |
+          find build -name '*.dmg' -exec ls -l {} \;
+          mkdir old && gh release download v0.1.28 --pattern '*.dmg' --dir old
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/old old/*.dmg > /dev/null
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/new build/*/*.dmg build/*.dmg > /dev/null 2>&1 || hdiutil attach -nobrowse -readonly -mountpoint /tmp/new "$(find build -name '*.dmg' | head -1)" > /dev/null
+          for d in old new; do (cd /tmp/$d/*.app && find . -type f | sort) > $d.txt; codesign -dv /tmp/$d/*.app 2>&1 | grep -E 'Identifier|Signature'; done
+          diff old.txt new.txt && echo same files
+          codesign --verify --deep --strict /tmp/new/*.app
+          lipo -archs /tmp/new/*.app/Contents/MacOS/*
+          defaults read "$(ls -d /tmp/new/*.app)/Contents/Info.plist" CFBundleShortVersionString
+          cp -R /tmp/new/*.app /tmp/ && exe="$(find /tmp/*.app/Contents/MacOS -type f | head -1)"
+          "$exe" > app.log 2>&1 & pid=$!; sleep 12; kill -0 $pid && echo still running; kill $pid; tail -20 app.log
+      - name: Upload after the other platforms
+        if: env.RELEASE == '1'
+        run: |
+          for i in $(seq 40); do
+            rm -rf sums; gh release download "$V" --pattern SHA256SUMS --dir sums 2>/dev/null || true
+            if grep -q windows-arm64 sums/SHA256SUMS && grep -q linux-arm64 sums/SHA256SUMS; then break; fi; sleep 15
+          done
+          grep -q windows-arm64 sums/SHA256SUMS && grep -q linux-arm64 sums/SHA256SUMS
+          dmg="$(find build -name '*.dmg' | head -1)"
+          (cd "$(dirname "$dmg")" && shasum -a 256 "$(basename "$dmg")") >> sums/SHA256SUMS
+          gh release upload "$V" "$dmg" sums/SHA256SUMS --clobber
+          cat sums/SHA256SUMS
